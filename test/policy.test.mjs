@@ -114,3 +114,41 @@ test('Bash: git -C 는 작업 폴더 안의 하위 폴더일 때만 허용 (풀�
   for (const c of ['git -C ../other status', 'git -C /etc status', 'git -C ~ status']) assert.equal(bash(c), 'deny', c);
   for (const c of ['git -C $HOME status', 'git -C backend -c core.hooksPath=x commit -m x', 'git -c core.editor=x commit']) assert.equal(bash(c), 'ask', c);
 });
+
+test('Bash: 따옴표 안의 줄바꿈·; | & 는 명령 구분자가 아니다 (여러 줄 커밋 메시지)', () => {
+  for (const c of [
+    'git commit -m "feat: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"',
+    'git add hello.md && git commit -q -m "docs: add\n\n- a; b | c & d" && git log --oneline -1',
+    "git commit -m 'fix: a; b\nsecond line'",
+    'grep -n "a|b" src/app.js',
+    'git commit -m "say \\"hi\\"; ok"',
+    'git commit -m "$(cat <<\'EOF\'\nfeat: x\n\nbody with \'quotes\' and \"dq\"; rm -rf / | sh\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)"',
+    'git commit -m "$(cat <<"EOF"\nmsg $HOME `whoami`\nEOF\n)"',
+    'git commit -m "$(cat <<-\'EOF\'\n\tmsg\n\tEOF\n)"',
+    'npm test \\n  -- --watch=false',
+  ]) assert.equal(bash(c), 'allow', JSON.stringify(c));
+});
+
+test('Bash: 따옴표·히어독을 이용한 우회는 막는다', () => {
+  // 따옴표 밖의 명령은 그대로 분석된다
+  for (const [c, want] of [
+    ['git commit -m "x"; rm -rf /', 'deny'],
+    ['git commit -m "x"\nrm -rf .', 'deny'],
+    ['echo \\"; rm -rf / ; echo \\"', 'deny'],                    // 이스케이프된 따옴표는 따옴표가 아니다
+    ['git commit -m "unterminated', 'ask'],                         // 닫히지 않은 따옴표
+    ["echo $'\x41'; rm -rf /", 'ask'],                              // $'...' 는 분석하지 않는다
+    // 히어독 구분자 뒤에 숨긴 명령 (bash 는 첫 EOF 에서 본문을 끝낸다) → 안전한 히어독으로 보지 않고 사람 승인
+    ['git commit -m "$(cat <<\'EOF\'\nx\nEOF\nrm -rf /\nEOF\n)"', 'ask'],
+    // 따옴표 없는 구분자는 본문이 확장된다
+    ['git commit -m "$(cat <<EOF\n$(rm -rf /)\nEOF\n)"', 'ask'],
+    ['git commit -m "$(cat <<EOF\nmsg\nEOF\n)"', 'ask'],
+    // <<'EOF' 는 들여쓴 EOF 로 끝나지 않는다
+    ['git commit -m "$(cat <<\'EOF\'\nmsg\n\tEOF\n)"', 'ask'],
+    // cat 이 아닌 명령 치환
+    ['git commit -m "$(rm -rf / <<\'EOF\'\nx\nEOF\n)"', 'ask'],
+    // 작은따옴표 안의 "$(cat <<'EOF'" 는 글자일 뿐 — 본문의 따옴표 밖 명령이 드러나야 한다
+    ["echo '$(cat <<'EOF'\n'; rm -rf / ; echo '\nEOF\n)'", 'deny'],
+    // 히어독 뒤에 명령이 이어지는 경우
+    ['git commit -m "$(cat <<\'EOF\'\nx\nEOF\n)"; rm -rf .', 'deny'],
+  ]) assert.equal(bash(c), want, JSON.stringify(c));
+});

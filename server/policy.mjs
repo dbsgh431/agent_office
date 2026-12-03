@@ -303,17 +303,68 @@ function worst(results) {
   return top;
 }
 
+// "$(cat <<'EOF' ... EOF\n)" — 따옴표로 감싼 구분자의 히어독은 본문이 확장되지 않으므로 cat 이 글자 그대로 내놓는다.
+// Claude Code 가 여러 줄 커밋 메시지를 쓸 때의 기본 형식이라, 이 모양과 정확히 같을 때만 평범한 글자로 취급한다.
+// (<<- 가 아니면 구분자 줄 앞에 공백을 허용하지 않는다. 본문은 처음 나오는 구분자 줄에서 끝난다 — bash 와 같다)
+const SAFE_HEREDOC_SUB = /\$\(cat <<(-?)(['"])([A-Za-z_][A-Za-z0-9_]*)\2[ \t]*\r?\n((?:[^\n]*\r?\n)*?)(\t*)\3\r?\n[ \t]*\)/y;
+const HEREDOC_PLACEHOLDER = 'HEREDOC_TEXT';
+function safeHeredocAt(cmd, i) {
+  SAFE_HEREDOC_SUB.lastIndex = i;
+  const m = SAFE_HEREDOC_SUB.exec(cmd);
+  if (!m) return 0;
+  const [all, dash, , delim, body, tabs] = m;
+  if (!dash && tabs) return 0; // <<EOF 는 들여쓴 구분자 줄로 끝나지 않는다
+  // 정규식이 앞쪽 구분자 줄을 건너뛰고 뒤쪽까지 먹었다면(그 사이 명령 숨기기) 거부한다
+  const ends = body.split('\n').some((l) => (dash ? l.replace(/^\t+/, '') : l).replace(/\r$/, '') === delim);
+  return ends ? 0 : all.length;
+}
+
+/**
+ * 셸 명령을 따옴표를 고려해 개별 명령(segment)으로 나눈다.
+ * 따옴표 안의 줄바꿈·; | & 는 글자일 뿐 명령 구분자가 아니다 (예: 여러 줄 커밋 메시지).
+ * 확신할 수 없는 문법(닫히지 않은 따옴표, $'...')은 error 를 돌려 사람 승인으로 보낸다.
+ * @returns {{segments: string[], text: string} | {error: string}}
+ */
+function splitCommand(cmd) {
+  const segments = [];
+  let cur = '', text = '', q = null; // q: 지금 열려 있는 따옴표 (null | "'" | '"')
+  const emit = (s) => { cur += s; text += s; };
+  const cut = () => { if (cur.trim()) segments.push(cur.trim()); cur = ''; text += '\n'; };
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (q === "'") { emit(c); if (c === "'") q = null; continue; } // 작은따옴표 안에는 이스케이프가 없다
+    if (c === '$') {
+      if (q === null && cmd[i + 1] === "'") return { error: "$'...' 형식의 문자열은 자동 분석할 수 없습니다." };
+      const len = safeHeredocAt(cmd, i);
+      if (len) { emit(HEREDOC_PLACEHOLDER); i += len - 1; continue; }
+      emit(c); continue;
+    }
+    if (c === '\\' && i + 1 < cmd.length) {
+      if (q === null && cmd[i + 1] === '\n') { emit(' '); i++; continue; } // 줄 이어 쓰기
+      emit(c + cmd[i + 1]); i++; continue;
+    }
+    if (q === '"') { emit(c); if (c === '"') q = null; continue; }
+    if (c === "'" || c === '"') { q = c; emit(c); continue; }
+    if (c === '\n' || c === '\r' || c === ';' || c === '&' || c === '|') { cut(); continue; }
+    emit(c);
+  }
+  if (q) return { error: '따옴표가 닫히지 않아 자동 분석할 수 없습니다.' };
+  cut();
+  return { segments, text };
+}
+
 function decideBash(command, ctx) {
   if (typeof command !== 'string' || !command.trim()) return deny('빈 명령입니다.');
   const mode = ctx.role.bash || 'full';
   if (mode === 'none') return deny('이 역할은 셸 명령을 사용할 수 없습니다.');
   if (SENSITIVE_ENV_RE.test(command)) return deny('환경변수/자격 증명을 읽는 명령은 허용되지 않습니다.');
 
+  const parsed = splitCommand(command.replace(/\d*>&\d+/g, ' '));
+  if (parsed.error) return ask(parsed.error);
   const results = [];
-  if (/\$\(|`|<\(|>\(/.test(command)) results.push(ask('명령 치환이 포함되어 자동 분석할 수 없습니다.'));
+  if (/\$\(|`|<\(|>\(/.test(parsed.text)) results.push(ask('명령 치환이 포함되어 자동 분석할 수 없습니다.'));
 
-  const cleaned = command.replace(/\d*>&\d+/g, ' ');
-  const segments = cleaned.split(/\r?\n|&&|\|\||[;|&]/).map((s) => s.trim()).filter(Boolean);
+  const segments = parsed.segments;
   if (!segments.length) return deny('빈 명령입니다.');
 
   for (const seg of segments) {
