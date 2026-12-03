@@ -97,7 +97,7 @@ const RM_VERBS = new Set(['rm', 'del', 'erase', 'rmdir', 'rd', 'remove-item', 'r
 const READ_VERBS = new Set([
   'ls', 'dir', 'pwd', 'cd', 'echo', 'cat', 'type', 'head', 'tail', 'wc', 'grep', 'rg', 'findstr',
   'sort', 'uniq', 'diff', 'which', 'where', 'tree', 'stat', 'file', 'get-content', 'get-childitem',
-  'select-string', 'true', 'false', 'date', 'test', 'basename', 'dirname',
+  'select-string', 'true', 'false', 'date', 'test', 'basename', 'dirname', 'printf',
 ]);
 const FILE_WRITE_VERBS = new Set(['mkdir', 'md', 'touch', 'cp', 'copy', 'mv', 'move', 'ren', 'rename']);
 const NPM_LIKE = new Set(['npm', 'pnpm', 'yarn', 'bun']);
@@ -319,17 +319,38 @@ function safeHeredocAt(cmd, i) {
   return ends ? 0 : all.length;
 }
 
+// 히어독 연산자: 구분자를 따옴표로 감싼 경우(<<'EOF', <<"EOF")만 — 본문이 확장되지 않는 순수한 입력 데이터다.
+// (<<EOF 처럼 따옴표가 없으면 본문에서 $(...) 등이 실행되므로 예전처럼 본문 줄도 명령으로 분석한다)
+const QUOTED_HEREDOC_OP = /<<(-?)[ \t]*(['"])([A-Za-z_][A-Za-z0-9_]*)\2/y;
+
 /**
  * 셸 명령을 따옴표를 고려해 개별 명령(segment)으로 나눈다.
  * 따옴표 안의 줄바꿈·; | & 는 글자일 뿐 명령 구분자가 아니다 (예: 여러 줄 커밋 메시지).
- * 확신할 수 없는 문법(닫히지 않은 따옴표, $'...')은 error 를 돌려 사람 승인으로 보낸다.
+ * 따옴표로 감싼 구분자의 히어독 본문은 명령의 표준 입력 데이터이므로 분석 대상에서 뺀다
+ * (예: git commit -F - <<'EOF' ...). 히어독을 받는 명령 자체는 그대로 검사한다.
+ * 확신할 수 없는 문법(닫히지 않은 따옴표·히어독, $'...')은 error 를 돌려 사람 승인으로 보낸다.
  * @returns {{segments: string[], text: string} | {error: string}}
  */
 function splitCommand(cmd) {
   const segments = [];
   let cur = '', text = '', q = null; // q: 지금 열려 있는 따옴표 (null | "'" | '"')
+  const heredocs = []; // 이번 줄에서 시작된, 다음 줄부터 본문이 올 히어독 [{ delim, dash }]
   const emit = (s) => { cur += s; text += s; };
   const cut = () => { if (cur.trim()) segments.push(cur.trim()); cur = ''; text += '\n'; };
+  // pos 는 줄바꿈 바로 다음 위치. 히어독 본문을 bash 와 똑같이(구분자와 정확히 같은 첫 줄까지) 건너뛴다.
+  const skipBodies = (pos) => {
+    for (const { delim, dash } of heredocs.splice(0)) {
+      for (;;) {
+        if (pos > cmd.length) return -1;
+        let end = cmd.indexOf('\n', pos); if (end === -1) end = cmd.length;
+        let line = cmd.slice(pos, end).replace(/\r$/, '');
+        if (dash) line = line.replace(/^\t+/, '');
+        pos = end + 1;
+        if (line === delim) break;
+      }
+    }
+    return pos;
+  };
   for (let i = 0; i < cmd.length; i++) {
     const c = cmd[i];
     if (q === "'") { emit(c); if (c === "'") q = null; continue; } // 작은따옴표 안에는 이스케이프가 없다
@@ -345,10 +366,22 @@ function splitCommand(cmd) {
     }
     if (q === '"') { emit(c); if (c === '"') q = null; continue; }
     if (c === "'" || c === '"') { q = c; emit(c); continue; }
+    if (c === '<' && cmd[i + 1] === '<' && cmd[i + 2] !== '<') {
+      QUOTED_HEREDOC_OP.lastIndex = i;
+      const m = QUOTED_HEREDOC_OP.exec(cmd);
+      if (m) { heredocs.push({ dash: m[1] === '-', delim: m[3] }); emit(' '); i += m[0].length - 1; continue; }
+    }
+    if (c === '\n' && heredocs.length) {
+      cut();
+      const next = skipBodies(i + 1);
+      if (next < 0) return { error: '히어독이 끝나지 않아 자동 분석할 수 없습니다.' };
+      i = next - 1; continue;
+    }
     if (c === '\n' || c === '\r' || c === ';' || c === '&' || c === '|') { cut(); continue; }
     emit(c);
   }
   if (q) return { error: '따옴표가 닫히지 않아 자동 분석할 수 없습니다.' };
+  if (heredocs.length) return { error: '히어독이 끝나지 않아 자동 분석할 수 없습니다.' };
   cut();
   return { segments, text };
 }

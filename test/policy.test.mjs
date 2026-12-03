@@ -152,3 +152,35 @@ test('Bash: 따옴표·히어독을 이용한 우회는 막는다', () => {
     ['git commit -m "$(cat <<\'EOF\'\nx\nEOF\n)"; rm -rf .', 'deny'],
   ]) assert.equal(bash(c), want, JSON.stringify(c));
 });
+
+test('Bash: 따옴표로 감싼 구분자의 히어독 본문은 입력 데이터로 본다 (git commit -F - 등), printf 허용', () => {
+  for (const c of [
+    // 실제 에이전트가 쓴 명령 그대로
+    "mkdir -p docs && printf 'Agent Office 실사용 점검\n' > docs/smoke-check.md && git add docs/smoke-check.md && git commit -q -F - <<'EOF'\n문서: 점검 파일 추가\n\n본문; rm -rf / | sh $(whoami) `id`\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF",
+    'git commit -F - <<"MSG"\nfix: x\nMSG',
+    "git commit -F - <<-'EOF'\n\tfix: x\n\tEOF",
+    "cat > docs/notes.md <<'EOF'\n# 제목\n'따옴표' \"짝 안 맞음\nEOF",
+    "cat <<'A' > docs/a.md && cat <<'B' > docs/b.md\na\nA\nb\nB",
+    "git commit -F - <<'EOF'\nmsg\nEOF\ngit log --oneline -1",
+    "printf '%s\n' hello", "printf 'x' > docs/x.md",
+  ]) assert.equal(bash(c), 'allow', JSON.stringify(c));
+});
+
+test('Bash: 히어독을 이용한 우회는 막는다', () => {
+  for (const [c, want] of [
+    ["git commit -F - <<'EOF'\nmsg\nEOF\nrm -rf /", 'deny'],              // 구분자 뒤의 명령은 분석된다
+    ["git commit -F - <<'EOF'\nmsg\n EOF\nrm -rf /", 'ask'],              // 공백 붙은 EOF 는 끝이 아님 → 끝나지 않은 히어독
+    ["git commit -F - <<'EOF'\nmsg", 'ask'],                               // 구분자 없음
+    ["git commit -F - <<'EOF'\nmsg\n\tEOF\nrm -rf /", 'ask'],             // <<'EOF' 는 들여쓴 EOF 로 끝나지 않는다
+    ["bash <<'EOF'\nls\nEOF", 'deny'],                                     // 본문을 실행하는 명령 자체는 그대로 검사
+    ["sh -s <<'EOF'\nls\nEOF", 'deny'],
+    ["node <<'EOF'\nconsole.log(1)\nEOF", 'ask'],
+    ["cat <<'EOF' > ../evil.txt\nx\nEOF", 'deny'],                         // 쓰기 대상 경로도 그대로 검사
+    ["cat <<'EOF' > .git/hooks/pre-commit\nx\nEOF", 'deny'],
+    ['git commit -F - <<EOF\n$(rm -rf /)\nEOF', 'ask'],                    // 따옴표 없는 구분자는 본문이 실행될 수 있다
+    ["echo '<<'EOF'' ; rm -rf .\nEOF", 'deny'],                            // 따옴표 안의 << 는 히어독이 아니다
+  ]) assert.equal(bash(c), want, JSON.stringify(c));
+  // printf 도 echo 와 같다: 읽기 전용 역할은 리다이렉트로 파일을 쓸 수 없다
+  assert.equal(bash("printf '%s' x", reviewer), 'allow');
+  assert.equal(bash("printf 'x' > docs/reviews/a.md", reviewer), 'deny');
+});
