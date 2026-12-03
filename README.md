@@ -97,6 +97,33 @@
 - `setup`/`copy` 는 **내가 직접 쓴 설정 파일**의 명령이라 승인 단계 없이 실행됩니다. 에이전트가 정하는 값이 아닙니다. 다만 `npm ci` 처럼 저장소 안의 스크립트를 실행하는 명령은 저장소 내용을 신뢰할 때만 쓰세요.
 - Windows 에서 `setup` 은 cmd 로 실행됩니다. Gradle 은 `./gradlew` 가 아니라 `gradlew.bat ...` 로 쓰세요.
 
+### 모델 선택 (Claude / Codex)
+
+설정 파일에 `models` 를 쓰면 새 작업 창에서 모델을 고를 수 있습니다. 없으면 Claude Code 의 기본 모델 하나만 씁니다.
+
+```json
+"models": [
+  { "id": "opus",   "label": "Claude Opus",   "engine": "claude", "model": "opus" },
+  { "id": "sonnet", "label": "Claude Sonnet", "engine": "claude", "model": "sonnet" },
+  { "id": "codex",  "label": "Codex",         "engine": "codex" }
+],
+"defaultModel": "opus",
+"roleModels": { "writer": "sonnet" }
+```
+
+| 키 | 설명 |
+|---|---|
+| `engine` | `claude`(Claude Code, `claude -p --model …`) 또는 `codex`(OpenAI Codex CLI, `codex exec --json -m …`) |
+| `model` | CLI 에 넘길 모델 이름. 생략하면 각 CLI 의 기본 모델 |
+| `defaultModel` / `roleModels` | 전체 기본값과 역할별 기본값. 새 작업 창에서 작업마다 바꿀 수 있고, 이어서 지시는 앞 작업의 모델을 이어받습니다 |
+
+**Codex 는 결재함을 거치지 않습니다.** Claude Code 와 달리 도구 호출 전에 훅을 부르지 않기 때문에, 오피스의 승인 정책 대신 Codex 샌드박스(`--sandbox workspace-write`: 작업 폴더 밖 쓰기·네트워크 차단)에 의존합니다. 그래서:
+
+- 셸 전체 권한 역할(`bash: "full"`, 예: 개발자)에서만 고를 수 있습니다.
+- Codex 에이전트는 커밋하지 않고 파일만 바꿉니다. 머지할 때 오피스가 "커밋하고 진행"으로 커밋합니다.
+- 작업당 비용 상한(`OFFICE_MAX_BUDGET_USD`)이 적용되지 않고, 비용 대신 토큰 수가 기록됩니다.
+- 설치: `npm i -g @openai/codex` 후 터미널에서 `codex` 를 한 번 실행해 로그인하세요. Windows 에서 Codex 샌드박스가 실제로 작업 폴더 밖 쓰기를 막는지는 설치한 버전에서 한 번 확인하는 것이 좋습니다.
+
 ### 충돌 예상 경고
 
 같은 프로젝트에서 아직 머지하지 않은 서로 다른 작업이 **같은 파일**을 건드리면 카드와 상세 패널에 `⚠ 충돌 예상`이 표시되고, 머지 확인창에도 나옵니다. 또 작업을 시작한 뒤 기준 브랜치(예: `main`)에 다른 작업이 머지되어 같은 파일이 바뀐 경우도 알려 줍니다. 이어서 지시로 이어진 작업끼리는 겹침으로 보지 않습니다. 경고는 참고용이며, 실제 충돌 여부는 머지할 때 git 이 판단합니다(충돌하면 머지는 취소되고 저장소는 그대로입니다).
@@ -142,6 +169,7 @@ node server/index.mjs
 | `OFFICE_MAX_BUDGET_USD` | `2` | 에이전트 1개당 비용 상한 (`claude --max-budget-usd`) |
 | `OFFICE_APPROVAL_TIMEOUT_MS` | `600000` | 승인 대기 시간. 넘기면 자동 거부 |
 | `OFFICE_CLAUDE_BIN` | `claude` | claude 실행 파일 경로 (PATH 에 없을 때) |
+| `OFFICE_CODEX_BIN` | `codex` | codex 실행 파일 경로 (설정에 Codex 모델이 있을 때) |
 | `OFFICE_OPEN_DRY_RUN` | (꺼짐) | `1` 이면 폴더 열기를 실제로 실행하지 않고 성공만 응답 (테스트용) |
 
 ## 역할
@@ -194,7 +222,8 @@ server/runner.mjs    대기열, worktree 생성, claude 실행/중지, 환경변
 server/review.mjs    변경 조회/diff, 머지(충돌 시 abort)/폐기, 이어서 지시 준비
 server/rules.mjs     저장된 승인 규칙 (task / always)
 server/open.mjs      작업 폴더 열기 (탐색기/VS Code/PowerShell)
-server/projects.mjs  office.config.json 로더·검증 (프로젝트, repos, setup, copy, 템플릿)
+server/projects.mjs  office.config.json 로더·검증 (프로젝트, repos, setup, copy, 템플릿, 모델)
+server/codex.mjs     Codex CLI(codex exec --json) 이벤트 해석
 server/workspace.mjs 작업이 다루는 저장소 목록·작업 폴더 위치 계산
 office.config.example.json  설정 파일 예시
 server/db.mjs        SQLite 스키마 (agents, events, approvals)

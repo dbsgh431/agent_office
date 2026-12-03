@@ -156,6 +156,8 @@ export async function startServer(config) {
       projects: config.projects.map((p) => ({ id: p.id, name: p.name, repo: p.repo, repos: p.repos.map((r) => ({ dir: r.dir, repo: r.repo })), setup: p.setup.length, copy: p.copy.length, hasHeader: Boolean(p.promptHeader) })),
       templates: config.templates,
       claude: runner.claudeInfo(), // { ok, version } | { ok:false, error } | null(점검 중)
+      engines: runner.engines(), // 엔진별 같은 형식 (claude, codex)
+      models: config.models, defaultModel: config.defaultModel, roleModels: config.roleModels,
       maxAgents: config.maxAgents,
       maxBudgetUsd: config.maxBudgetUsd,
       now: Date.now(),
@@ -212,11 +214,11 @@ export async function startServer(config) {
       }
       if (req.method === 'POST' && url.pathname === '/api/agents') {
         const b = await readBody(req);
-        return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, project: b.project }));
+        return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, project: b.project, model: b.model || null }));
       }
       if (req.method === 'POST' && (m0 = /^\/api\/agents\/([\w-]+)\/continue$/.exec(url.pathname))) {
         const b = await readBody(req);
-        return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, parentId: m0[1], commit: b.commit === true }));
+        return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, parentId: m0[1], commit: b.commit === true, model: b.model || null }));
       }
 
       let m;
@@ -276,7 +278,14 @@ export async function startServer(config) {
   allowedOrigins = new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`]);
 
   // 시작할 때 claude 가 실행되는지 점검해서 화면과 콘솔에 바로 알린다
-  runner.claudeStatus().then((c) => {
+  runner.checkEngines().then(() => {
+    const x = runner.engines().codex;
+    if (x && !x.ok) console.warn(`
+  ⚠ Codex CLI(codex)를 실행할 수 없습니다: ${x.error}
+    설정의 Codex 모델은 설치(npm i -g @openai/codex)·로그인 전까지 쓸 수 없습니다.
+`);
+    return runner.claudeStatus();
+  }).then((c) => {
     if (!c.ok) console.warn(`\n  ⚠ Claude Code(claude)를 실행할 수 없습니다: ${c.error}\n    설치 후 새 PowerShell 창에서 'claude --version' 확인 → 그 창에서 서버를 다시 실행하세요.\n`);
     broadcast('agent');
   });

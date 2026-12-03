@@ -9,7 +9,7 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export function loadConfig(overrides = {}) {
   const env = { ...process.env, ...overrides };
   const roles = JSON.parse(fs.readFileSync(path.join(ROOT, 'config', 'roles.json'), 'utf8'));
-  const { source, projects, templates } = loadProjects({ env, root: ROOT, roles });
+  const { source, projects, templates, models, defaultModel, roleModels } = loadProjects({ env, root: ROOT, roles });
   return {
     root: ROOT,
     host: '127.0.0.1', // 의도적으로 고정: 외부(LAN)에서 접근할 수 없게 합니다.
@@ -19,7 +19,10 @@ export function loadConfig(overrides = {}) {
     /** 작업(에이전트)이 속한 프로젝트. 프로젝트 정보가 없던 예전 기록은 첫 번째 프로젝트로 본다 */
     projectFor: (a) => projects.find((p) => p.id === a.project) ?? (a.project ? null : projects[0] ?? null),
     dataDir: path.resolve(env.OFFICE_DATA || path.join(ROOT, 'data')),
+    models, defaultModel, roleModels,
+    modelOf: (id) => models.find((m) => m.id === id) ?? null,
     claudeBin: env.OFFICE_CLAUDE_BIN || 'claude',
+    codexBin: env.OFFICE_CODEX_BIN || 'codex',
     maxAgents: Number(env.OFFICE_MAX_AGENTS ?? 3),
     maxBudgetUsd: Number(env.OFFICE_MAX_BUDGET_USD ?? 2),
     openDryRun: env.OFFICE_OPEN_DRY_RUN === '1', // 테스트용: 폴더 열기를 실제로 실행하지 않고 명령만 돌려줌

@@ -188,7 +188,10 @@ test('Bash: 히어독을 이용한 우회는 막는다', () => {
 test('Bash: sed 는 안전한 스크립트만 허용한다 (e/w/r 은 셸 실행·파일 쓰기·읽기)', () => {
   for (const c of [
     "sed -n '1,20p' src/a.js", "sed 's/foo/bar/g' a.txt", "sed -i 's/foo/bar/g' src/a.js", "sed -E 's#a/b#c/d#2' a.txt",
-    // (/regex/ 주소나 $ 주소는 기존 경로·변수 검사 때문에 따로 승인을 묻는다 — 안전한 쪽 오판이라 그대로 둔다)
+    // /regex/ 주소와 $ 주소: 안전한 스크립트는 경로·변수 검사에서 빠진다
+    "sed -n '/start/,/end/p' a.txt", "sed '/^#/d' src/a.js", "sed '$a 마지막 줄' a.txt", "sed -n '/TODO/{=;p}' a.txt",
+    "sed -e '/x/d' -e '$d' a.txt", "sed --expression='/a/,$d' a.txt", "sed -i '/debug/d' src/a.js", "sed 's/\\/usr\\/bin/\\/opt/' a.txt",
+    "cat a.txt | sed -n '/err/p'",
     "sed -n '5,10{s/x/y/;p}' a.txt", "sed -e 's/a/b/' -e '3d' a.txt", "sed --expression='y/abc/xyz/' a.txt",
     "sed '2a 끝에 붙일 줄' a.txt", "sed '3i\\\n새 줄' a.txt", "sed -n '$=' a.txt", "sed ':a;N;$!ba;s/\\n/ /g' a.txt",
     "sed -i.bak -E 's/(a|b)/[\\1]/gI' a.txt", "sed '0~3d' a.txt", "sed 's/a/b/;q' a.txt", "sed -ne '5p' a.txt",
@@ -201,6 +204,8 @@ test('Bash: sed 는 안전한 스크립트만 허용한다 (e/w/r 은 셸 실행
     "sed 'r ~/.ssh/id_rsa' a.txt", "sed '1R /etc/passwd' a.txt", "sed -f script.sed a.txt", "sed --file=s.sed a.txt",
     "sed -n '/x/{e id\n}' a.txt", "sed '$!{N};e date' a.txt",
     "sed 's/a/b/' a.txt -e '1e rm -rf /'",                // 파일 뒤의 -e 도 스크립트다
+    "sed '/x/p' /etc/passwd", "sed -n '/a/p' ../other.txt", "sed '/k/p' ~/.ssh/id_rsa", // 파일 인자는 여전히 경로 검사
+    "sed -i '/a/d' /etc/hosts", "sed '/x/r /etc/passwd' a.txt", "sed '/x/w ../out' a.txt",
     "sed --unknown 's/a/b/' a.txt", "sed 'v' a.txt", "sed 's/a/b' a.txt", "sed '{p' a.txt",
   ]) assert.notEqual(bash(c), 'allow', c); // 대부분 ask, 시크릿·밖 경로가 보이면 deny
   // 읽기 전용 역할: 안전한 sed 는 읽기로 허용, 위험한 스크립트나 -i 는 deny

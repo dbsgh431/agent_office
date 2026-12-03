@@ -242,9 +242,12 @@ function evalSegment(tokens, ctx) {
   }
   if (verb === 'sed') {
     const inplace = tokens.some((t) => /^(-i|--in-place)/.test(t) || /^-[a-zA-Z]*i/.test(t) && !t.startsWith('--'));
-    const why = sedUnsafe(tokens);
+    const scriptIdx = new Set();
+    const why = sedUnsafe(tokens, scriptIdx);
     // 위험한 스크립트는 파일을 쓸 수 있는 명령으로 본다 (읽기 전용 역할이면 deny)
-    return why ? R(ask(why), true) : R(allow(), inplace);
+    if (why) return R(ask(why), true);
+    // 안전하다고 해석된 스크립트는 파일을 건드리지 않으므로 경로 검사에서 뺀다 ('/start/,/end/p' 의 /…/ 나 '$a …' 를 경로·변수로 오인하지 않게)
+    return { ...R(allow(), inplace), skipPathIdx: scriptIdx };
   }
   if (READ_VERBS.has(verb)) return R(allow(), false);
   if (FILE_WRITE_VERBS.has(verb)) return R(allow(), true);
@@ -259,20 +262,20 @@ const SED_SHORT_FLAGS = new Set(['n', 'E', 'r', 's', 'u', 'z']);
 const SED_LONG_OPTS = /^--(quiet|silent|regexp-extended|separate|unbuffered|null-data|posix|debug|in-place(=.*)?|line-length=\d+)$/;
 
 /** 문제가 없으면 null, 있으면 사람 승인 사유 */
-function sedUnsafe(tokens) {
+function sedUnsafe(tokens, scriptIdx = new Set()) {
   if (tokens.includes('--sandbox')) return null; // GNU sed 가 e/w/r 을 스스로 거부한다
   // GNU sed 는 옵션이 파일 뒤에 와도 받아들인다(`sed 's/a/b/' f -e '1e …'` 이면 앞의 것은 파일이 된다).
   // 그래서 끝까지 훑어 -e 가 하나라도 있으면 -e 들이 스크립트, 없으면 첫 번째 일반 인자가 스크립트다.
-  const scripts = [], operands = [];
+  const scripts = [], operands = []; // operands: [토큰, 인덱스]
   let sawScriptOpt = false;
   for (let i = 1; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t === '--') { operands.push(...tokens.slice(i + 1)); break; }
+    if (t === '--') { for (let j = i + 1; j < tokens.length; j++) operands.push([tokens[j], j]); break; }
     if (t.startsWith('--')) {
       if (/^--(expression)=/.test(t)) { // --expression='…' 는 토큰에 따옴표가 남아 있다
-        scripts.push(t.slice(t.indexOf('=') + 1).replace(/^'([^']*)'$|^"([^"]*)"$/, (_, a, b) => a ?? b)); sawScriptOpt = true; continue;
+        scriptIdx.add(i); scripts.push(t.slice(t.indexOf('=') + 1).replace(/^'([^']*)'$|^"([^"]*)"$/, (_, a, b) => a ?? b)); sawScriptOpt = true; continue;
       }
-      if (t === '--expression') { if (tokens[i + 1] == null) return 'sed 스크립트가 없습니다.'; scripts.push(tokens[++i]); sawScriptOpt = true; continue; }
+      if (t === '--expression') { if (tokens[i + 1] == null) return 'sed 스크립트가 없습니다.'; scriptIdx.add(i + 1); scripts.push(tokens[++i]); sawScriptOpt = true; continue; }
       if (/^--file(=|$)/.test(t)) return 'sed 가 스크립트 파일(-f)을 읽습니다. 내용을 확인할 수 없습니다.';
       if (SED_LONG_OPTS.test(t)) continue;
       return `알 수 없는 sed 옵션입니다: ${t}`;
@@ -280,7 +283,7 @@ function sedUnsafe(tokens) {
     if (t.startsWith('-') && t.length > 1) {
       for (let k = 1; k < t.length; k++) {
         const f = t[k];
-        if (f === 'e') { const rest = t.slice(k + 1); if (rest) scripts.push(rest); else { if (tokens[i + 1] == null) return 'sed 스크립트가 없습니다.'; scripts.push(tokens[++i]); } sawScriptOpt = true; break; }
+        if (f === 'e') { const rest = t.slice(k + 1); if (rest) { scriptIdx.add(i); scripts.push(rest); } else { if (tokens[i + 1] == null) return 'sed 스크립트가 없습니다.'; scriptIdx.add(i + 1); scripts.push(tokens[++i]); } sawScriptOpt = true; break; }
         if (f === 'f') return 'sed 가 스크립트 파일(-f)을 읽습니다. 내용을 확인할 수 없습니다.';
         if (f === 'i') break; // -i[접미사]
         if (f === 'l') { if (!t.slice(k + 1) && /^\d+$/.test(tokens[i + 1] ?? '')) i++; break; }
@@ -288,9 +291,9 @@ function sedUnsafe(tokens) {
       }
       continue;
     }
-    operands.push(t);
+    operands.push([t, i]);
   }
-  if (!sawScriptOpt) { if (!operands.length) return 'sed 스크립트가 없습니다.'; scripts.push(operands[0]); }
+  if (!sawScriptOpt) { if (!operands.length) return 'sed 스크립트가 없습니다.'; scriptIdx.add(operands[0][1]); scripts.push(operands[0][0]); }
   for (const s of scripts) { const why = sedScriptUnsafe(s); if (why) return why; }
   return null;
 }
@@ -510,7 +513,7 @@ function decideBash(command, ctx) {
     if (!rest.length) continue;
     const r = evalSegment(rest, ctx);
     results.push(r);
-    if (r.decision !== 'deny') results.push(...checkTokenPaths(rest, ctx, r.writes));
+    if (r.decision !== 'deny') results.push(...checkTokenPaths(r.skipPathIdx ? rest.filter((_, i) => !r.skipPathIdx.has(i)) : rest, ctx, r.writes));
     for (const t of targets) {
       if (/^(\/dev\/null|nul)$/i.test(t)) continue;
       const w = checkFilePath(t, ctx, true);

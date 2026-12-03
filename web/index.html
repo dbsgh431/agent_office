@@ -84,6 +84,16 @@
   .st-done { background: var(--good-bg); color: var(--good); }
   .st-failed { background: var(--bad-bg); color: var(--bad); }
   .st-stopped, .st-lost { background: var(--line); color: var(--muted); }
+  .mdl { display: inline-block; font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); color: var(--muted); margin-left: 4px; vertical-align: 1px; }
+  .mdl.cx { border-color: var(--warn); color: var(--warn); }
+  .models { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .models .lbl { font-size: 12px; color: var(--muted); margin-right: 2px; }
+  .models button { font-size: 12px; padding: 4px 10px; border-radius: 14px; background: var(--panel); }
+  .models button[aria-checked="true"] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+  .models button:disabled { opacity: .45; cursor: not-allowed; }
+  .models .note { flex-basis: 100%; font-size: 11.5px; color: var(--warn); line-height: 1.45; }
+  .ofilter { display: flex; gap: 8px; align-items: center; font-size: 12.5px; padding: 6px 10px; margin-bottom: 8px; border: 1px dashed var(--info); border-radius: 8px; color: var(--info); background: var(--info-bg); }
+  .ofilter button { font-size: 12px; padding: 2px 8px; }
   .proj { display: inline-block; font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--info-bg); color: var(--info); margin-left: 4px; vertical-align: 1px; }
   .pill { font-size: 11px; padding: 0 7px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
   .pill.add { color: var(--good); } .pill.del { color: var(--bad); } .pill.warn { color: var(--warn); border-color: var(--warn); } .pill.ok { color: var(--good); border-color: var(--good); }
@@ -377,6 +387,7 @@
   <div class="left">
     <div class="stage" id="viewOffice">
       <div class="owrap" id="owrap">
+        <div class="ofilter" id="ofilter" hidden></div>
         <svg class="office" id="office" viewBox="0 0 900 634" role="group" aria-label="에이전트 오피스 평면도"></svg>
         <div class="ocard" id="ocard" hidden></div>
       </div>
@@ -424,6 +435,7 @@
       <div class="c-main">
         <div class="c-step"><span class="n">1</span>누가 할까요</div>
         <div class="roles" id="cRoles" role="radiogroup" aria-label="역할"></div>
+        <div class="models" id="cModels" role="radiogroup" aria-label="모델"></div>
 
         <div id="cProjWrap">
           <div class="c-step"><span class="n">2</span>어디서 할까요</div>
@@ -700,6 +712,17 @@ function render() {
 
   if ($('composer').open) paintSide();
 
+  // 저장된 필터가 지금 설정에 맞지 않으면 버린다.
+  // (예: 프로젝트가 여럿이던 설정에서 고른 프로젝트 필터가, 프로젝트가 하나가 되어 선택칸이 숨은 뒤에도 남아
+  //  모든 에이전트를 흐리게 만들던 문제)
+  const stale = (filt.project && (state.projects.length < 2 || !state.projects.some((p) => p.id === filt.project)))
+    || (filt.role && !state.roles[filt.role]) || (filt.status && !STATUS_GROUP[filt.status]);
+  if (stale) {
+    if (state.projects.length < 2 || !state.projects.some((p) => p.id === filt.project)) filt.project = '';
+    if (!state.roles[filt.role]) filt.role = '';
+    if (!STATUS_GROUP[filt.status]) filt.status = '';
+    store.set('fStatus', filt.status); store.set('fRole', filt.role); store.set('fProject', filt.project);
+  }
   // 필터 선택지
   fillSelectOnce($('fRole'), Object.entries(state.roles).map(([id, r]) => [id, r.label]), true);
   $('fProject').hidden = state.projects.length < 2;
@@ -773,11 +796,11 @@ function render() {
 
 // ── 활동 로그 ──
 const KIND = {
-  queued: '접수', start: '시작', setup: '준비', allow: '도구', ask: '승인 요청', approved: '승인함', rejected: '거부함', deny: '차단',
+  queued: '접수', start: '시작', setup: '준비', allow: '도구', exec: '실행', ask: '승인 요청', approved: '승인함', rejected: '거부함', deny: '차단',
   result: '완료', exit: '종료', failed: '실패', stop: '중지', cleanup: '정리', notice: '안내', merged: '머지', 'merge-failed': '머지 실패', discarded: '폐기',
 };
 const LOG_GROUPS = [
-  { id: 'main', label: '주요', test: (k) => k !== 'allow' },
+  { id: 'main', label: '주요', test: (k) => k !== 'allow' && k !== 'exec' },
   { id: 'approval', label: '결재·차단', test: (k) => ['ask', 'approved', 'rejected', 'deny'].includes(k) },
   { id: 'error', label: '오류', test: (k) => ['exit', 'failed', 'merge-failed', 'deny', 'rejected'].includes(k) },
   { id: 'all', label: '전체(도구 호출 포함)', test: () => true },
@@ -789,7 +812,7 @@ function paintLogBar() {
     onclick: () => { logGroup = g.id; store.set('logGroup', g.id); paintLogBar(); renderLog(); } }, g.label)));
 }
 paintLogBar();
-const CODE_KINDS = new Set(['allow', 'ask', 'deny', 'approved', 'rejected']);
+const CODE_KINDS = new Set(['exec', 'allow', 'ask', 'deny', 'approved', 'rejected']);
 function renderLog() {
   if (!state) return;
   const log = $('log'); const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
@@ -857,6 +880,10 @@ function renderBoard() {
   }
 }
 
+const modelOfAgent = (a) => state.models?.find((m) => m.id === a.model) ?? null;
+/** 모델이 여러 개 설정돼 있을 때만 카드에 모델 이름을 붙인다 */
+const modelTag = (a) => (state.models?.length > 1 && a.model ? el('span', { class: 'mdl' + (modelOfAgent(a)?.engine === 'codex' ? ' cx' : '') }, modelOfAgent(a)?.label ?? a.model) : null);
+const engineOk = (m) => state.engines?.[m.engine]?.ok !== false;
 const projName = (a) => (state.projects.length > 1 ? state.projects.find((p) => p.id === a.project)?.name ?? a.project ?? state.projects[0]?.name : null);
 const projectOf = (a) => state.projects.find((p) => p.id === a.project) ?? (a.project ? null : state.projects[0]) ?? null;
 const reposOf = (a) => projectOf(a)?.repos ?? [];
@@ -918,7 +945,7 @@ function boardCard(a, colId) {
     onclick: () => openDrawer(a.id, openTab),
     onkeydown: (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === card) { ev.preventDefault(); openDrawer(a.id, openTab); } } },
     el('div', { class: 'nm' }, el('b', { title: a.name }, a.name), el('span', { class: `badge st-${a.status}` }, STATUS[a.status] ?? a.status)),
-    el('div', { class: 'role' }, roleLabel, projName(a) ? el('span', { class: 'proj' }, projName(a)) : null),
+    el('div', { class: 'role' }, roleLabel, projName(a) ? el('span', { class: 'proj' }, projName(a)) : null, modelTag(a)),
     ...lineageNodes(a),
     el('div', { class: 'tk', title: a.task }, a.task));
 
@@ -933,7 +960,7 @@ function boardCard(a, colId) {
   }
 
   const st = el('div', { class: 'st' }, elapsedSpan(a));
-  if (a.status !== 'queued') st.append(el('span', {}, money(a.cost_usd)), el('span', { title: '허용된 도구 호출 수' }, `🔧 ${a.tools ?? 0}`));
+  if (a.status !== 'queued') st.append(el('span', modelOfAgent(a)?.engine === 'codex' ? { title: 'Codex 는 비용을 집계하지 않습니다' } : {}, modelOfAgent(a)?.engine === 'codex' ? '$ —' : money(a.cost_usd)), el('span', { title: '허용된 도구 호출 수' }, `🔧 ${a.tools ?? 0}`));
   if (a.blocked) st.append(el('span', { title: '정책 또는 사람이 막은 호출 수' }, `🚫 ${a.blocked}`));
   card.append(st);
 
@@ -1011,12 +1038,14 @@ function overviewNodes(a) {
   const dl = el('dl', { class: 'kv' });
   const row = (k, v, mono, title) => { dl.append(el('dt', {}, k), el('dd', { class: mono ? 'mono' : '', ...(title ? { title } : {}) }, v)); };
   row('역할', roleLabel);
+  const mm = modelOfAgent(a);
+  row('모델', mm ? `${mm.label}${mm.model ? ` (${mm.model})` : ''}${mm.engine === 'codex' ? ' — Codex 샌드박스로 실행, 결재함 미적용' : ''}` : a.model ? `${a.model} (설정에서 사라짐)` : 'Claude (기본 모델)');
   if (isFull(a)) row('저장소', reposOf(a).map((r) => `${r.dir} = ${r.repo}`).join('\n'));
   else if (projName(a)) row('저장소', `${projName(a)} (${repoPathOf(a)})`);
   row('브랜치', a.branch ? `${a.branch}  ←  ${a.base_branch ?? '?'}@${(a.base_sha ?? '').slice(0, 7)}` : '(아직 만들어지지 않음)', true);
   row('작업 폴더', a.worktree ? `…\\worktrees\\${a.worktree.split(/[\\/]/).pop()}` : '(정리됨)', true, a.worktree ?? '');
   row('시간', elapsedSpan(a));
-  row('사용량', `${money(a.cost_usd)} · ${a.turns || 0}턴 · 도구 ${a.tools ?? 0}회${a.blocked ? ` · 차단 ${a.blocked}회` : ''}`);
+  row('사용량', `${mm?.engine === 'codex' ? '비용 집계 없음' : money(a.cost_usd)} · ${a.turns || 0}턴 · 도구 ${a.tools ?? 0}회${a.blocked ? ` · 차단 ${a.blocked}회` : ''}`);
   if (TERMINAL.has(a.status)) row('종료 코드', String(a.exit_code ?? '-'));
   const par = parentOf(a), kid = openChildOf(a);
   if (par) row('이어진 관계', `「${par.name}」에서 이어서 지시한 작업${a.has_context ? ' (앞 작업의 지시와 최종 응답이 참고 자료로 전달됨)' : ''}`);
@@ -1347,6 +1376,15 @@ function renderOffice() {
   const { pos, waitq, hiddenLounge, hiddenWait } = assignSlots(agents);
   const ids = new Set(agents.map((a) => a.id));
   const fOn = filterOn();
+  const ofl = $('ofilter');
+  if (fOn) {
+    const parts = [filt.q && `검색 "${filt.q}"`, filt.status && $('fStatus').selectedOptions[0]?.textContent, filt.role && (state.roles[filt.role]?.label ?? filt.role),
+      filt.project && (state.projects.find((p) => p.id === filt.project)?.name ?? filt.project)].filter(Boolean);
+    const dimmed = agents.filter((a) => pos.get(a.id) && !matches(a)).length;
+    ofl.replaceChildren(el('span', {}, `필터 적용 중: ${parts.join(' · ')}${dimmed ? ` — 조건에 맞지 않는 ${dimmed}명은 흐리게 표시` : ''}`), el('span', { class: 'grow' }),
+      el('button', { type: 'button', onclick: () => $('fClear').click() }, '필터 해제'));
+  }
+  ofl.hidden = !fOn;
 
   for (const [id, av] of office.avatars) {
     if (!ids.has(id)) { av.g.remove(); av.bub.remove(); av.top.remove(); office.avatars.delete(id); }
@@ -1451,7 +1489,7 @@ function showCard(id) {
   office.hover = id;
   const card = $('ocard');
   const st = el('div', { class: 'st' }, elapsedSpan(a));
-  if (a.status !== 'queued') st.append(el('span', {}, money(a.cost_usd)), el('span', {}, `🔧 ${a.tools ?? 0}`));
+  if (a.status !== 'queued') st.append(el('span', modelOfAgent(a)?.engine === 'codex' ? { title: 'Codex 는 비용을 집계하지 않습니다' } : {}, modelOfAgent(a)?.engine === 'codex' ? '$ —' : money(a.cost_usd)), el('span', {}, `🔧 ${a.tools ?? 0}`));
   if (a.blocked) st.append(el('span', {}, `🚫 ${a.blocked}`));
   if (needsReview(a)) st.append(changeChips(a));
   if (needsReview(a)) wantChanges(a);
@@ -1461,7 +1499,7 @@ function showCard(id) {
     : a.status === 'done' && a.result ? el('div', { class: 'cur' }, firstText(a.result, 120)) : null;
   card.replaceChildren(
     el('div', { class: 'nm' }, el('b', {}, a.name), el('span', { class: `badge st-${a.status}` }, STATUS[a.status] ?? a.status)),
-    el('div', { class: 'role' }, state.roles[a.role]?.label ?? a.role, projName(a) ? el('span', { class: 'proj' }, projName(a)) : null, a.branch ? ` · ${a.branch}` : ''),
+    el('div', { class: 'role' }, state.roles[a.role]?.label ?? a.role, projName(a) ? el('span', { class: 'proj' }, projName(a)) : null, modelTag(a), a.branch ? ` · ${a.branch}` : ''),
     el('div', { class: 'tk' }, a.task), live, st, ...overlapNodes(a, true),
     el('div', { class: 'go' }, needsReview(a) ? '클릭해서 변경 내용 검토 →' : '클릭해서 상세 보기 →'));
   card.hidden = false;
@@ -1506,7 +1544,7 @@ const CAPS = (r) => {
 const comp = { drafts: [], cur: 0, parent: null, uncommitted: [], previewFull: false, busy: false };
 const blankDraft = (base = {}) => ({
   role: base.role ?? store.get('lastRole', 'developer'), project: base.project ?? store.get('lastProject', ''),
-  mode: base.mode ?? store.get('lastMode', 'guided'), goal: '', detail: '', done: '', ref: '', free: '', name: '', ...base,
+  mode: base.mode ?? store.get('lastMode', 'guided'), model: '', goal: '', detail: '', done: '', ref: '', free: '', name: '', ...base,
 });
 const curDraft = () => comp.drafts[comp.cur];
 function saveDrafts() {
@@ -1546,7 +1584,7 @@ function openComposer({ parent = null } = {}) {
   if (!state) return;
   comp.parent = parent; comp.uncommitted = []; comp.previewFull = false;
   if (parent) {
-    comp.drafts = [blankDraft({ role: parent.role, project: parent.project ?? '', mode: 'free' })];
+    comp.drafts = [blankDraft({ role: parent.role, project: parent.project ?? '', model: parent.model ?? '', mode: 'free' })];
     comp.cur = 0;
   } else {
     const saved = loadDrafts();
@@ -1601,6 +1639,7 @@ function paintComposer() {
       onclick: () => { d.role = id; store.set('lastRole', id); paintComposer(); saveDrafts(); } },
     el('span', { class: 't' }, look.icon, r.label), el('span', { class: 'd' }, r.description ?? ''), (() => { const c = el('span', { class: 'cap' }); c.innerHTML = CAPS(r); return c; })());
   }));
+  paintModels(d);
   // 저장소
   const multi = state.projects.length > 1;
   $('cStepN').textContent = comp.parent ? '2' : '3';
@@ -1637,6 +1676,33 @@ function paintComposer() {
   paintSide();
 }
 
+/** 역할별 기본 모델(설정의 roleModels → defaultModel). Codex 는 셸 전체 권한 역할에서만 고를 수 있다 */
+const modelAllowed = (m, role) => m.engine !== 'codex' || (state.roles[role]?.bash ?? 'full') === 'full';
+function defaultModelFor(role) {
+  const ok = (id) => { const m = state.models?.find((x) => x.id === id); return m && modelAllowed(m, role) ? m : null; };
+  return ok(state.roleModels?.[role]) ?? ok(state.defaultModel) ?? state.models?.find((m) => modelAllowed(m, role)) ?? null;
+}
+/** 초안에 고른 모델이 지금 역할에서 쓸 수 없으면 기본값으로 본다 */
+function draftModel(d) {
+  const m = d.model && state.models?.find((x) => x.id === d.model);
+  return m && modelAllowed(m, d.role) ? m : defaultModelFor(d.role);
+}
+function paintModels(d) {
+  const box = $('cModels');
+  const models = state.models ?? [];
+  const cur = draftModel(d), def = defaultModelFor(d.role);
+  if (models.length < 2) { box.replaceChildren(el('span', { class: 'lbl' }, '모델: ', el('b', {}, cur?.label ?? 'Claude'))); return; }
+  box.replaceChildren(el('span', { class: 'lbl' }, '모델'), ...models.map((m) => {
+    const allowed = modelAllowed(m, d.role), ok = engineOk(m);
+    const why = !allowed ? '결재함(승인 정책)을 거치지 않는 Codex 는 셸 전체 권한 역할(개발자)에서만 쓸 수 있습니다'
+      : !ok ? `실행할 수 없습니다: ${state.engines[m.engine].error}` : `${m.engine === 'codex' ? 'Codex' : 'Claude Code'}${m.model ? ` · ${m.model}` : ' · 기본 모델'}`;
+    return el('button', { type: 'button', role: 'radio', 'aria-checked': String(cur?.id === m.id), disabled: !allowed || !ok, title: why,
+      onclick: () => { d.model = m.id === def?.id ? '' : m.id; paintModels(d); paintSide(); saveDrafts(); } },
+    m.label, m.id === def?.id ? ' (기본)' : '', !ok && allowed ? ' — 설치 필요' : '');
+  }), ...(cur?.engine === 'codex' ? [el('div', { class: 'note' },
+    '⚠ Codex 는 결재함을 거치지 않습니다. 대신 Codex 샌드박스가 작업 폴더 밖 쓰기와 네트워크를 막고, 커밋은 머지할 때 오피스가 합니다. 작업당 비용 상한도 적용되지 않습니다.')] : []));
+}
+
 function paintTabs() {
   const tabs = $('cTabs');
   if (comp.drafts.length < 2) { tabs.replaceChildren(); return; }
@@ -1658,7 +1724,8 @@ function paintSide() {
   const st = $('cStatus'); st.replaceChildren();
   if (n === 1) st.append(el('div', { class: 'big' + (now ? '' : ' q') }, now ? '바로 시작합니다' : `대기열 ${queued + 1}번째로 들어갑니다`));
   else st.append(el('div', { class: 'big' + (later ? ' q' : '') }, `${n}개 작업 — 바로 시작 ${now}개${later ? ` · 대기 ${later}개` : ''}`));
-  st.append(el('div', { class: 'meta' }, `실행 중 ${running}/${state.maxAgents} · 대기 ${queued} · 작업당 비용 상한 $${state.maxBudgetUsd}`));
+  const dm = draftModel(d);
+  st.append(el('div', { class: 'meta' }, `실행 중 ${running}/${state.maxAgents} · 대기 ${queued} · ${dm?.label ?? 'Claude'} · ${dm?.engine === 'codex' ? '비용 상한 없음(Codex)' : `작업당 비용 상한 ${state.maxBudgetUsd}`}`));
   // 지시 점검 (막지는 않고 알려만 준다)
   const all = [d.goal, d.detail, d.done, d.ref, d.free].join('\n');
   const checks = [];
@@ -1772,12 +1839,12 @@ $('cForm').addEventListener('submit', async (ev) => {
   try {
     if (comp.parent) {
       const d = curDraft();
-      last = await api(`/api/agents/${comp.parent.id}/continue`, { method: 'POST', body: JSON.stringify({ role: d.role, name: d.name.trim() || autoName(d), task: composeTask(d), commit: comp.uncommitted.length > 0 }) });
+      last = await api(`/api/agents/${comp.parent.id}/continue`, { method: 'POST', body: JSON.stringify({ role: d.role, model: draftModel(d)?.id, name: d.name.trim() || autoName(d), task: composeTask(d), commit: comp.uncommitted.length > 0 }) });
       started = 1;
     } else {
       while (comp.drafts.length) {
         const d = comp.drafts[0];
-        last = await api('/api/agents', { method: 'POST', body: JSON.stringify({ role: d.role, project: state.projects.length > 1 ? d.project : undefined, name: d.name.trim() || autoName(d), task: composeTask(d) }) });
+        last = await api('/api/agents', { method: 'POST', body: JSON.stringify({ role: d.role, model: draftModel(d)?.id, project: state.projects.length > 1 ? d.project : undefined, name: d.name.trim() || autoName(d), task: composeTask(d) }) });
         started++; comp.drafts.shift();
       }
     }

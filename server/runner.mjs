@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { targetsOf, parseRepos } from './workspace.mjs';
+import { modelAllowedFor } from './projects.mjs';
+import { codexEvent, newCodexState, CODEX_NOTE } from './codex.mjs';
 
 const execFileP = promisify(execFile);
 const HOOK_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-hook.mjs');
@@ -22,10 +24,13 @@ export function httpError(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
-function buildEnv(extra) {
+// Codex 는 자기 로그인 정보(CODEX_HOME 아래 auth.json) 또는 OPENAI_API_KEY 가 필요하다
+const CODEX_ENV_ALLOW = new Set(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_HOME']);
+
+function buildEnv(extra, more = null) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (ENV_ALLOW.has(k.toUpperCase())) env[k] = v;
+    if (ENV_ALLOW.has(k.toUpperCase()) || more?.has(k.toUpperCase())) env[k] = v;
   }
   return { ...env, ...extra };
 }
@@ -46,20 +51,46 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
   // ── claude 실행 가능 여부 점검 ──
   // 실패하면 안내 메시지를 보여 주고 에이전트를 시작하지 않는다. 성공 결과만 캐시하므로,
   // (PATH 가 바뀐 새 터미널에서 서버를 다시 띄우기 전까지는) 실패는 매번 다시 확인한다.
-  let claudeInfo = null;
-  async function claudeStatus() {
-    if (claudeInfo?.ok) return claudeInfo;
-    const opts = { timeout: 20000, windowsHide: true, env: buildEnv({}) };
+  const engineInfo = {}; // engine -> { ok, version } | { ok:false, error }
+  const binOf = (engine) => (engine === 'codex' ? config.codexBin : config.claudeBin);
+  async function engineStatus(engine = 'claude') {
+    if (engineInfo[engine]?.ok) return engineInfo[engine];
+    const bin = binOf(engine);
+    const opts = { timeout: 20000, windowsHide: true, env: buildEnv({}, engine === 'codex' ? CODEX_ENV_ALLOW : null) };
     try {
       const { stdout } = process.platform === 'win32'
-        ? await execFileP(`${winQuote(config.claudeBin)} --version`, [], { ...opts, shell: true })
-        : await execFileP(config.claudeBin, ['--version'], opts);
-      claudeInfo = { ok: true, version: firstLine(stdout) };
+        ? await execFileP(`${winQuote(bin)} --version`, [], { ...opts, shell: true })
+        : await execFileP(bin, ['--version'], opts);
+      engineInfo[engine] = { ok: true, version: firstLine(stdout) };
     } catch (e) {
-      const detail = e.code === 'ENOENT' ? `'${config.claudeBin}' 을(를) 찾을 수 없습니다` : firstLine(e.stderr || e.message);
-      claudeInfo = { ok: false, error: detail };
+      // Windows cmd 의 "'codex'은(는) ... 아닙니다" 는 시스템 코드 페이지(CP949 등)로 나와 글자가 깨지므로, 따옴표 친 실행 파일 이름으로 알아본다
+      const err = String(e.stderr ?? '');
+      const notFound = e.code === 'ENOENT' || /not recognized|not found|찾을 수 없/i.test(err)
+        || (process.platform === 'win32' && e.code === 1 && err.startsWith(`'${bin}'`));
+      const detail = notFound
+        ? `'${bin}' 을(를) 찾을 수 없습니다` : firstLine(e.stderr || e.message);
+      engineInfo[engine] = { ok: false, error: detail };
     }
-    return claudeInfo;
+    return engineInfo[engine];
+  }
+  const claudeStatus = () => engineStatus('claude');
+  /** 설정에 쓰인 엔진들의 상태를 한 번씩 확인한다 */
+  const checkEngines = () => Promise.all([...new Set(config.models.map((m) => m.engine))].map((e) => engineStatus(e)));
+
+  /** 작업에 쓸 모델: 직접 고른 것 → (이어서 지시면) 앞 작업의 모델 → 역할 기본값 → 전체 기본값 */
+  function resolveModel({ model, role, parent }) {
+    const roleDef = config.roles[role];
+    if (model) {
+      const m = config.modelOf(String(model));
+      if (!m) throw httpError(400, `알 수 없는 모델입니다: ${model}`);
+      if (!modelAllowedFor(m, roleDef)) throw httpError(400, `${m.label} 은(는) 결재함(승인 정책)을 거치지 않아서, 셸 전체 권한 역할(개발자 등)에만 쓸 수 있습니다.`);
+      return m;
+    }
+    for (const id of [parent?.model, config.roleModels[role], config.defaultModel]) {
+      const m = id && config.modelOf(id);
+      if (m && modelAllowedFor(m, roleDef)) return m;
+    }
+    return config.models.find((m) => modelAllowedFor(m, roleDef)) ?? config.models[0];
   }
 
   function writeSettings(id) {
@@ -98,7 +129,7 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
 
   /** 작업을 접수한다. 빈 자리가 있으면 바로 시작하고, 없으면 대기열에서 기다린다.
    *  parentId 가 있으면 "이어서 지시": 끝난 작업의 브랜치 위에서 시작하고 그 작업의 기록을 참고 자료로 전달한다. */
-  async function startAgent({ role, task, name, project: projectId = null, parentId = null, commit = false }) {
+  async function startAgent({ role, task, name, project: projectId = null, parentId = null, commit = false, model = null }) {
     let parent = null;
     if (parentId) {
       parent = db.getAgent(String(parentId));
@@ -122,18 +153,21 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
       throw httpError(400, '어느 저장소에서 할 작업인지 선택하세요.');
     }
     if (db.countQueued() >= MAX_QUEUE) throw httpError(429, `대기열이 가득 찼습니다(최대 ${MAX_QUEUE}개). 일부가 끝난 뒤에 추가하세요.`);
-    const cl = await claudeStatus();
+    const choice = resolveModel({ model, role, parent });
+    const cl = await engineStatus(choice.engine);
     if (!cl.ok) {
-      throw httpError(400, `Claude Code(claude)를 실행할 수 없습니다: ${cl.error}. 설치 후 새 PowerShell 창에서 'claude --version' 이 되는지 확인하고, 그 창에서 서버를 다시 실행하세요.`);
+      throw httpError(400, choice.engine === 'codex'
+        ? `Codex CLI(codex)를 실행할 수 없습니다: ${cl.error}. 'npm i -g @openai/codex' 로 설치하고 터미널에서 'codex' 를 한 번 실행해 로그인한 뒤, 새 PowerShell 창에서 서버를 다시 실행하세요.`
+        : `Claude Code(claude)를 실행할 수 없습니다: ${cl.error}. 설치 후 새 PowerShell 창에서 'claude --version' 이 되는지 확인하고, 그 창에서 서버를 다시 실행하세요.`);
     }
     if (parent) await getReview().prepareContinue(parent, { commit: commit === true });
 
     const id = `${role.slice(0, 3)}-${crypto.randomBytes(3).toString('hex')}`;
     const fallbackName = parent ? `${parent.name} · 이어서` : `${roleDef.label} ${id}`;
     const displayName = (typeof name === 'string' && name.trim() ? name.trim() : fallbackName).slice(0, 40);
-    db.insertAgent({ id, name: displayName, role, task: task.trim(), status: 'queued', project: project.id, parent_id: parent?.id ?? null, context: parent ? buildContext(parent) : null });
+    db.insertAgent({ id, name: displayName, role, task: task.trim(), status: 'queued', project: project.id, model: choice.id, parent_id: parent?.id ?? null, context: parent ? buildContext(parent) : null });
     db.updateAgent(id, { current: '대기열에서 순서를 기다리는 중' });
-    db.addEvent(id, 'queued', null, parent ? `접수(이어서 지시 ← ${parent.name}): ${displayName}` : `접수: ${displayName}`, task.trim());
+    db.addEvent(id, 'queued', null, `${parent ? `접수(이어서 지시 ← ${parent.name})` : '접수'}: ${displayName} · ${choice.label}`, task.trim());
     broadcast('agent');
 
     await drain();
@@ -226,28 +260,41 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
       drain().catch(() => {});
     }
 
-    function spawnClaude() {
-    const settingsPath = writeSettings(id);
-    const args = [
-      '-p', '--output-format', 'stream-json', '--verbose',
-      '--settings', settingsPath,
-      '--max-budget-usd', String(config.maxBudgetUsd),
-      '--no-session-persistence',
-    ];
+    // 설정이 바뀌어 이 작업의 모델이 사라졌다면 기본 모델로 실행한다
+    const choice = config.modelOf(agent.model) ?? resolveModel({ role, parent });
+    if (agent.model && agent.model !== choice.id) db.addEvent(id, 'notice', null, `모델 "${agent.model}" 이 설정에 없어 ${choice.label} 로 실행합니다.`, null);
+    if (agent.model !== choice.id) db.updateAgent(id, { model: choice.id });
+    const codex = choice.engine === 'codex';
+
+    function spawnAgent() {
+    const args = codex
+      // 승인 요청 없이(exec 기본값) 작업 폴더 안에서만 쓰기 가능한 샌드박스로 실행. 지시는 stdin("-")으로 넘긴다
+      ? ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'workspace-write', ...(choice.model ? ['-m', choice.model] : []), '-']
+      : [
+        '-p', '--output-format', 'stream-json', '--verbose',
+        '--settings', writeSettings(id),
+        '--max-budget-usd', String(config.maxBudgetUsd),
+        '--no-session-persistence',
+        ...(choice.model ? ['--model', choice.model] : []),
+      ];
+    const bin = binOf(choice.engine);
+    const cx = newCodexState();
     const opts = {
       cwd: worktree,
       // PowerShell 도구는 끈다: 정책 엔진은 Bash 도구 기준으로 명령을 분석하므로, 셸 도구를 하나로 통일한다.
-      env: buildEnv({ AGENT_ID: id, OFFICE_URL: getUrl(), OFFICE_TOKEN: token, CLAUDE_CODE_USE_POWERSHELL_TOOL: '0' }),
+      env: codex
+        ? buildEnv({ AGENT_ID: id }, CODEX_ENV_ALLOW) // Codex 는 훅을 부르지 않으므로 오피스 토큰을 넘기지 않는다
+        : buildEnv({ AGENT_ID: id, OFFICE_URL: getUrl(), OFFICE_TOKEN: token, CLAUDE_CODE_USE_POWERSHELL_TOOL: '0' }),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     };
 
     let child;
     if (process.platform === 'win32') {
-      // claude.cmd(npm 설치)도 실행되도록 shell 사용. 인자는 전부 서버가 만든 값이며 사용자 입력은 stdin 으로만 전달합니다.
-      child = spawn([config.claudeBin, ...args].map(winQuote).join(' '), [], { ...opts, shell: true });
+      // claude.cmd / codex.cmd(npm 설치)도 실행되도록 shell 사용. 인자는 전부 서버가 만든 값이며 사용자 입력은 stdin 으로만 전달합니다.
+      child = spawn([bin, ...args].map(winQuote).join(' '), [], { ...opts, shell: true });
     } else {
-      child = spawn(config.claudeBin, args, opts);
+      child = spawn(bin, args, opts);
     }
     running.set(id, child);
     db.updateAgent(id, { pid: child.pid ?? null, status: 'thinking', current: '작업 시작' });
@@ -272,6 +319,13 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
     function onLine(line) {
       let o;
       try { o = JSON.parse(line); } catch { return; }
+      if (codex) {
+        const { patch, events } = codexEvent(o, cx);
+        if (patch) db.updateAgent(id, patch);
+        for (const [kind, tool, summary, detail] of events) db.addEvent(id, kind, tool, summary, detail);
+        if (patch || events.length) broadcast('agent');
+        return;
+      }
       if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
         const text = o.message.content.filter((c) => c.type === 'text').map((c) => c.text).join(' ').trim();
         if (text) {
@@ -294,7 +348,7 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
       finalized = true;
       running.delete(id);
       cancelApprovals(id);
-      const status = stopped.has(id) ? 'stopped' : code === 0 ? 'done' : 'failed';
+      const status = stopped.has(id) ? 'stopped' : code === 0 && !cx.failed ? 'done' : 'failed';
       db.updateAgent(id, { status, current: null, pid: null, exit_code: code ?? -1, finished_at: Date.now() });
       const why = spawnError ? `실행 실패: ${spawnError.message}` : `종료 (code=${code}${signal ? `, ${signal}` : ''})`;
       db.addEvent(id, 'exit', null, why, status === 'failed' ? stderrTail : null);
@@ -311,10 +365,10 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
       ? `\n\n## 작업 공간 구성\n이 작업 폴더에는 서로 다른 git 저장소가 하위 폴더로 들어 있습니다: ${project.repos.map((r) => `${r.dir}/`).join(', ')}\n- 각 폴더는 별도의 저장소이고, 모두 브랜치 \`agent/${id}\` 에서 작업 중입니다. 파일은 해당 폴더 안에서만 수정하세요.\n- 커밋은 저장소마다 따로 해야 합니다. 예) \`git -C ${project.repos[0].dir} add -A\` 후 \`git -C ${project.repos[0].dir} commit -m "..."\` 를 폴더마다 실행하세요. 이 작업 폴더의 최상위에는 git 저장소가 없습니다.\n- 저장소 밖(최상위)에 만든 파일은 결과에 반영되지 않습니다.`
       : '';
     const header = layout + (project.promptHeader ? `\n\n## 프로젝트 지침 (${project.name})\n${project.promptHeader}` : '');
-    child.stdin.end(`${roleDef.prompt}${header}${prior}\n\n## 이번 작업\n${task.trim()}\n`);
+    child.stdin.end(`${roleDef.prompt}${codex ? CODEX_NOTE : ''}${header}${prior}\n\n## 이번 작업\n${task.trim()}\n`);
     }
 
-    if (!project.repos.some((r) => r.copy.length || r.setup.length)) { spawnClaude(); return; }
+    if (!project.repos.some((r) => r.copy.length || r.setup.length)) { spawnAgent(); return; }
     // 파일 복사 + 준비 명령(의존성 설치 등)은 오래 걸릴 수 있으니, 대기열 처리를 막지 않도록 따로 진행한다
     prep.set(id, { child: null });
     prepareWorkspace(agent, project, worktree).then((r) => {
@@ -322,7 +376,7 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
       if (!r.ok) return endEarly('failed', `준비 실패: ${r.error}`, r.detail);
       prep.delete(id);
       db.updateAgent(id, { current: '작업 시작' });
-      spawnClaude();
+      spawnAgent();
     }).catch((e) => endEarly('failed', `준비 실패: ${firstLine(e.message)}`));
   }
 
@@ -446,5 +500,5 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
     for (const [id, pr] of prep) { stopped.add(id); if (pr.child) killTree(pr.child); }
   }
 
-  return { startAgent, drain, stop, cleanup, shutdown, claudeStatus, claudeInfo: () => claudeInfo, isRunning: (id) => running.has(id) || prep.has(id) };
+  return { startAgent, drain, stop, cleanup, shutdown, claudeStatus, checkEngines, claudeInfo: () => engineInfo.claude ?? null, engines: () => ({ ...engineInfo }), isRunning: (id) => running.has(id) || prep.has(id) };
 }

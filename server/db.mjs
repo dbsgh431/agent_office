@@ -8,7 +8,7 @@ const AGENT_COLUMNS = new Set([
   'name', 'role', 'task', 'status', 'current', 'thought', 'branch', 'worktree', 'pid',
   'updated_at', 'cost_usd', 'turns', 'result', 'exit_code',
   'base_sha', 'base_branch', 'started_at', 'finished_at', 'merged_at', 'merge_sha', 'discarded_at',
-  'parent_id', 'context', 'project', 'repos',
+  'parent_id', 'context', 'project', 'repos', 'model',
 ]);
 
 const clip = (v, n) => (v == null ? null : String(v).slice(0, n));
@@ -37,7 +37,7 @@ export function openDb(dataDir) {
   // 이전 버전으로 만든 DB 에는 없는 컬럼을 추가한다 (기존 데이터는 그대로 유지)
   const have = new Set(db.prepare('PRAGMA table_info(agents)').all().map((c) => c.name));
   for (const [col, type] of [['base_sha', 'TEXT'], ['base_branch', 'TEXT'], ['started_at', 'INTEGER'], ['finished_at', 'INTEGER'],
-    ['merged_at', 'INTEGER'], ['merge_sha', 'TEXT'], ['discarded_at', 'INTEGER'], ['parent_id', 'TEXT'], ['context', 'TEXT'], ['project', 'TEXT'], ['repos', 'TEXT']]) {
+    ['merged_at', 'INTEGER'], ['merge_sha', 'TEXT'], ['discarded_at', 'INTEGER'], ['parent_id', 'TEXT'], ['context', 'TEXT'], ['project', 'TEXT'], ['repos', 'TEXT'], ['model', 'TEXT']]) {
     if (!have.has(col)) db.exec(`ALTER TABLE agents ADD COLUMN ${col} ${type}`);
   }
 
@@ -57,8 +57,8 @@ export function openDb(dataDir) {
 
     insertAgent(a) {
       const now = Date.now();
-      q(`INSERT INTO agents (id,name,role,task,status,branch,worktree,parent_id,context,project,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(a.id, a.name, a.role, a.task, a.status, a.branch ?? null, a.worktree ?? null, a.parent_id ?? null, a.context ?? null, a.project ?? null, now, now);
+      q(`INSERT INTO agents (id,name,role,task,status,branch,worktree,parent_id,context,project,model,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(a.id, a.name, a.role, a.task, a.status, a.branch ?? null, a.worktree ?? null, a.parent_id ?? null, a.context ?? null, a.project ?? null, a.model ?? null, now, now);
     },
     deleteAgent(id) {
       q('DELETE FROM events WHERE agent_id=?').run(id);
@@ -70,7 +70,7 @@ export function openDb(dataDir) {
     /** 에이전트별 도구 사용 횟수(허용/승인), 차단 횟수(정책 거부/사람 거부) */
     agentStats() {
       const rows = q(`SELECT agent_id,
-          SUM(CASE WHEN kind IN ('allow','approved') THEN 1 ELSE 0 END) AS tools,
+          SUM(CASE WHEN kind IN ('allow','approved','exec') THEN 1 ELSE 0 END) AS tools,
           SUM(CASE WHEN kind IN ('deny','rejected') THEN 1 ELSE 0 END) AS blocked
         FROM events GROUP BY agent_id`).all();
       return Object.fromEntries(rows.map((r) => [r.agent_id, { tools: Number(r.tools), blocked: Number(r.blocked) }]));
