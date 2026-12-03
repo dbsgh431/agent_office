@@ -27,7 +27,7 @@ const pre = (tool_name, tool_input) => hook({ hook_event_name: 'PreToolUse', too
 // 결과물 검토/머지 테스트용: 작업 문구에 표식이 있으면 파일을 만들고 커밋(또는 커밋 안 하고 남김)한 뒤 바로 끝낸다.
 // 표식은 "이번 작업" 부분에서만 찾는다 (이어서 지시일 때 앞 작업의 문구가 섞여 들어오므로)
 const T = prompt.includes('## 이번 작업') ? prompt.split('## 이번 작업').pop() : prompt;
-if (/MAKE_CHANGE|LEAVE_DIRTY|EDIT_README|SLOW_TASK|ADD_UNIQUE|DIRTY_UNIQUE|DUMP_PROMPT/.test(T)) {
+if (/MAKE_CHANGE|LEAVE_DIRTY|EDIT_README|SLOW_TASK|ADD_UNIQUE|DIRTY_UNIQUE|DUMP_PROMPT|FULLSTACK|CONFLICT_/.test(T)) {
   const git = (...a) => spawnSync('git', a, { cwd: process.cwd(), encoding: 'utf8' });
   if (/SLOW_TASK/.test(T)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number((/SLOW_TASK=(\d+)/.exec(T) ?? [])[1] ?? 1500));
   if (/MAKE_CHANGE/.test(T)) {
@@ -39,6 +39,21 @@ if (/MAKE_CHANGE|LEAVE_DIRTY|EDIT_README|SLOW_TASK|ADD_UNIQUE|DIRTY_UNIQUE|DUMP_
     git('add', 'README.md'); git('-c', 'user.name=fake', '-c', 'user.email=fake@example.com', 'commit', '-m', 'edit README');
   }
   const ID = process.env.AGENT_ID;
+  // 풀스택 작업: 작업 루트 아래의 저장소(.git 파일이 있는 하위 폴더)마다 파일을 만들고 커밋한다.
+  //   FULLSTACK            → 모든 저장소에 변경 커밋     FULLSTACK_ONLY=<dir> → 그 폴더에만
+  //   FULLSTACK_DIRTY      → 마지막에 각 저장소에 미커밋 파일을 남김
+  //   CONFLICT_<dir>       → <dir> 저장소의 README.md 를 이 작업 고유 내용으로 바꿔 커밋 (다른 작업/기준 브랜치와 충돌 유도)
+  if (/FULLSTACK|CONFLICT_/.test(T)) {
+    const only = (/FULLSTACK_ONLY=([\w.-]+)/.exec(T) ?? [])[1];
+    const gitIn = (d, ...a) => spawnSync('git', ['-C', d, ...a], { encoding: 'utf8' });
+    for (const d of fs.readdirSync(process.cwd())) {
+      if (!fs.existsSync(`${d}/.git`)) continue;
+      const c = (/CONFLICT_([\w.-]+)/.exec(T) ?? [])[1];
+      if (c === d) { fs.writeFileSync(`${d}/README.md`, `conflicting change by ${ID}\n`); gitIn(d, 'add', 'README.md'); gitIn(d, '-c', 'user.name=fake', '-c', 'user.email=fake@example.com', 'commit', '-m', `conflict edit ${ID}`); }
+      if (/FULLSTACK(?!_)|FULLSTACK_ONLY=/.test(T) && (!only || only === d)) { fs.writeFileSync(`${d}/feature-${d}.txt`, `${d} feature by ${ID}\n`); gitIn(d, 'add', `feature-${d}.txt`); gitIn(d, '-c', 'user.name=fake', '-c', 'user.email=fake@example.com', 'commit', '-m', `add feature-${d}.txt`); }
+      if (/FULLSTACK_DIRTY/.test(T)) fs.writeFileSync(`${d}/dirty-${d}.txt`, 'uncommitted\n');
+    }
+  }
   const commitFile = (f, body, msg) => { fs.writeFileSync(f, body); git('add', f); git('-c', 'user.name=fake', '-c', 'user.email=fake@example.com', 'commit', '-m', msg); };
   if (/ADD_UNIQUE/.test(T)) commitFile(`unique-${ID}.txt`, `unique ${ID}\n`, `add unique-${ID}.txt`);
   if (/DUMP_PROMPT/.test(T)) commitFile(`prompt-${ID}.txt`, prompt, `dump prompt ${ID}`);

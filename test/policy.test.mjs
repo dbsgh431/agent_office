@@ -104,3 +104,13 @@ test('웹/메타/MCP/알 수 없는 도구', () => {
 test('worktree 정보가 없으면 deny', () => {
   assert.equal(decide('Read', { file_path: 'a' }, { worktree: null }).decision, 'deny');
 });
+
+test('Bash: git -C 는 작업 폴더 안의 하위 폴더일 때만 허용 (풀스택 작업의 backend/ frontend/)', () => {
+  fs.mkdirSync(path.join(wt, 'backend'), { recursive: true });
+  for (const c of ['git -C backend add -A', 'git -C backend commit -m "feat: x"', 'git -C frontend status', 'git -C ./backend diff --stat']) assert.equal(bash(c), 'allow', c);
+  assert.equal(bash('git -C backend push origin HEAD'), 'ask'); // push 는 그대로 승인 필요
+  assert.equal(bash('git -C backend reset --hard'), 'ask');
+  assert.equal(bash('cd backend && git push --force'), 'deny');
+  for (const c of ['git -C ../other status', 'git -C /etc status', 'git -C ~ status']) assert.equal(bash(c), 'deny', c);
+  for (const c of ['git -C $HOME status', 'git -C backend -c core.hooksPath=x commit -m x', 'git -c core.editor=x commit']) assert.equal(bash(c), 'ask', c);
+});

@@ -153,7 +153,7 @@ export async function startServer(config) {
 
   function stateSnapshot() {
     return {
-      projects: config.projects.map((p) => ({ id: p.id, name: p.name, repo: p.repo, setup: p.setup.length, copy: p.copy.length, hasHeader: Boolean(p.promptHeader) })),
+      projects: config.projects.map((p) => ({ id: p.id, name: p.name, repo: p.repo, repos: p.repos.map((r) => ({ dir: r.dir, repo: r.repo })), setup: p.setup.length, copy: p.copy.length, hasHeader: Boolean(p.promptHeader) })),
       templates: config.templates,
       claude: runner.claudeInfo(), // { ok, version } | { ok:false, error } | null(점검 중)
       maxAgents: config.maxAgents,
@@ -304,7 +304,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const app = await startServer(config);
   console.log(`\n  Agent Office  →  ${app.url}`);
   if (!config.projects.length) console.log('  작업 저장소  →  (설정 안 됨: OFFICE_REPO 환경변수 또는 office.config.json 을 설정하세요)');
-  for (const p of config.projects) console.log(`  작업 저장소  →  [${p.id}] ${p.repo}${p.setup.length ? `  (준비 명령 ${p.setup.length}개)` : ''}`);
+  for (const p of config.projects) console.log(`  작업 저장소  →  [${p.id}] ${p.repos.map((r) => (r.dir ? `${r.dir}=${r.repo}` : r.repo)).join('  +  ')}${p.setup.length ? `  (준비 명령 ${p.setup.length}개)` : ''}`);
   console.log(`  데이터 폴더  →  ${config.dataDir}\n`);
   const bye = async () => { await app.close(); process.exit(0); };
   process.on('SIGINT', bye);

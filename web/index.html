@@ -177,7 +177,7 @@
   .dbody { overflow: auto; padding: 14px 16px; flex: 1; }
   .dfoot { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
   .kv { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 5px 10px; font-size: 13px; margin-bottom: 14px; }
-  .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
   .kv dd.mono { font: 12px var(--mono); }
   .dsec { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
   .block { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; margin-bottom: 14px; font-size: 13px; max-height: 300px; overflow: auto; }
@@ -449,7 +449,7 @@ async function refresh() {
 
 // ───────────────────────── 화면 ─────────────────────────
 function render() {
-  $('repo').textContent = state.projects.length ? `저장소: ${state.projects.map((p) => (state.projects.length > 1 ? `${p.name} (${p.repo})` : p.repo)).join(' · ')}` : '⚠ 작업 저장소가 설정되지 않아 에이전트를 투입할 수 없습니다 (OFFICE_REPO 또는 office.config.json)';
+  $('repo').textContent = state.projects.length ? `저장소: ${state.projects.map((p) => { const where = p.repos.map((r) => (r.dir ? `${r.dir}=${r.repo}` : r.repo)).join(' + '); return state.projects.length > 1 ? `${p.name} (${where})` : where; }).join(' · ')}` : '⚠ 작업 저장소가 설정되지 않아 에이전트를 투입할 수 없습니다 (OFFICE_REPO 또는 office.config.json)';
   const psel = $('project');
   if (state.projects.length > 1 && psel.options.length !== state.projects.length) {
     const keep = psel.value; psel.replaceChildren();
@@ -587,6 +587,9 @@ function renderBoard() {
 }
 
 const projName = (a) => (state.projects.length > 1 ? state.projects.find((p) => p.id === a.project)?.name ?? a.project ?? state.projects[0]?.name : null);
+const projectOf = (a) => state.projects.find((p) => p.id === a.project) ?? (a.project ? null : state.projects[0]) ?? null;
+const reposOf = (a) => projectOf(a)?.repos ?? [];
+const isFull = (a) => reposOf(a).length > 1;
 const repoPathOf = (a) => (state.projects.find((p) => p.id === a.project) ?? (a.project ? null : state.projects[0]))?.repo ?? '(저장소)';
 function overlapLine(o) {
   const f = o.files.join(', ') + (o.count > o.files.length ? ` 외 ${o.count - o.files.length}개` : '');
@@ -736,7 +739,8 @@ function overviewNodes(a) {
   const dl = el('dl', { class: 'kv' });
   const row = (k, v, mono) => { dl.append(el('dt', {}, k), el('dd', { class: mono ? 'mono' : '' }, v)); };
   row('역할', roleLabel);
-  if (projName(a)) row('저장소', `${projName(a)} (${repoPathOf(a)})`);
+  if (isFull(a)) row('저장소', reposOf(a).map((r) => `${r.dir} = ${r.repo}`).join('\n'));
+  else if (projName(a)) row('저장소', `${projName(a)} (${repoPathOf(a)})`);
   row('브랜치', a.branch ? `${a.branch}  ←  ${a.base_branch ?? '?'}@${(a.base_sha ?? '').slice(0, 7)}` : '(아직 만들어지지 않음)', true);
   row('작업 폴더', a.worktree ?? '(정리됨)', true);
   row('시간', elapsedSpan(a));
@@ -770,7 +774,7 @@ function changesNodes(a) {
   if (RUNNING.has(a.status)) nodes.push(el('div', { class: 'hint' }, '작업이 진행 중이라 변경 내용이 계속 바뀔 수 있습니다.'));
   if (d.commits.length) {
     nodes.push(el('div', { class: 'dsec' }, '커밋'));
-    nodes.push(el('ul', { class: 'commits' }, ...d.commits.map((m) => el('li', {}, el('span', { class: 'sha' }, m.sha), el('span', {}, m.subject)))));
+    nodes.push(el('ul', { class: 'commits' }, ...d.commits.map((m) => el('li', {}, el('span', { class: 'sha' }, m.sha), m.repo ? el('span', { class: 'proj' }, m.repo) : null, el('span', {}, m.subject)))));
   }
   if (!d.files.length) { nodes.push(el('div', { class: 'hint' }, '아직 바뀐 파일이 없습니다.')); return nodes; }
   nodes.push(el('div', { class: 'dsec' }, `변경된 파일${d.truncated ? ' (일부만 표시)' : ''} — 클릭하면 diff`));
@@ -811,10 +815,14 @@ async function doMerge(a) {
   let ch;
   try { ch = await api(`/api/agents/${a.id}/changes`); } catch (e) { toast(e.message); return; }
   if (!ch.available) { toast(ch.reason || '변경 내용을 확인할 수 없습니다.'); return; }
-  if (!ch.commits.length && !ch.uncommitted.length) { toast('머지할 변경이 없습니다. 폐기하거나 정리하세요.'); return; }
+  const par = parentOf(a);
+  const inheritsOpenParent = par && !par.merged_at && !par.discarded_at; // 이어서 지시한 작업은 자기 커밋이 없어도 앞 작업의 커밋을 함께 머지할 수 있다
+  if (!ch.commits.length && !ch.uncommitted.length && !inheritsOpenParent) { toast('머지할 변경이 없습니다. 폐기하거나 정리하세요.'); return; }
   const commit = ch.uncommitted.length > 0;
   const lines = [
-    `「${a.name}」의 결과를 ${repoPathOf(a)} 의 "${a.base_branch}" 브랜치에 머지합니다.`,
+    isFull(a)
+      ? `「${a.name}」의 결과를 다음 저장소들에 한꺼번에 머지합니다 (하나라도 충돌·실패하면 전부 취소합니다):\n${reposOf(a).map((r) => `  · ${r.dir}  ←  ${r.repo}`).join('\n')}`
+      : `「${a.name}」의 결과를 ${repoPathOf(a)} 의 "${a.base_branch}" 브랜치에 머지합니다.`,
     `파일 ${ch.totals.files}개 · +${ch.totals.added} −${ch.totals.deleted} · 커밋 ${ch.commits.length}개`];
   if (commit) {
     lines.push('', `아직 커밋되지 않은 파일 ${ch.uncommitted.length}개를 자동으로 커밋해서 함께 머지합니다:`,

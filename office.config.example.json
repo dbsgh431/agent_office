@@ -1,23 +1,59 @@
 {
   "projects": [
     {
-      "id": "api",
-      "name": "백엔드 (Spring Boot)",
-      "repo": "C:/work/backend",
-      "copy": ["src/main/resources/application-local.yml"],
-      "setup": [],
-      "promptHeader": "이 저장소는 Spring Boot 백엔드입니다. 기존 패키지 구조와 네이밍 규칙을 따르고, 변경한 로직에는 테스트를 추가하세요. 테스트는 gradlew.bat test 로 실행합니다."
+      "id": "fullstack",
+      "name": "풀스택 (백엔드 + 프론트)",
+      "repos": [
+        {
+          "dir": "backend",
+          "repo": "C:/work/backend",
+          "copy": [
+            "src/main/resources/application-local.yml"
+          ],
+          "setup": []
+        },
+        {
+          "dir": "frontend",
+          "repo": "C:/work/frontend",
+          "copy": [
+            ".env"
+          ],
+          "setup": [
+            "npm ci"
+          ]
+        }
+      ],
+      "promptHeader": "이 작업은 Spring Boot 백엔드(backend/)와 Nuxt 4 프론트(frontend/)를 함께 수정하는 풀스택 작업입니다. API 를 바꾸면 프론트의 호출부도 함께 맞추세요. 백엔드는 기존 패키지 구조와 네이밍을 따르고 테스트는 gradlew.bat test 로 실행합니다. 프론트는 npm run lint 와 npm run build 로 확인합니다."
     },
     {
-      "id": "web",
-      "name": "프론트 (Nuxt 4)",
+      "id": "backend",
+      "name": "백엔드만",
+      "repo": "C:/work/backend",
+      "copy": [
+        "src/main/resources/application-local.yml"
+      ],
+      "promptHeader": "Spring Boot 백엔드 단독 작업입니다. 테스트는 gradlew.bat test 로 실행합니다."
+    },
+    {
+      "id": "frontend",
+      "name": "프론트만",
       "repo": "C:/work/frontend",
-      "copy": [".env"],
-      "setup": ["npm ci"],
-      "promptHeader": "이 저장소는 Nuxt 4 프론트엔드입니다. 기존 컴포넌트/컴포저블 구조를 따르고, 타입 오류가 없게 하세요. 검증은 npm run lint 와 npm run build 로 합니다."
+      "copy": [
+        ".env"
+      ],
+      "setup": [
+        "npm ci"
+      ],
+      "promptHeader": "Nuxt 4 프론트 단독 작업입니다. 검증은 npm run lint 와 npm run build 로 합니다."
     }
   ],
   "templates": [
+    {
+      "name": "기능 추가 (풀스택)",
+      "role": "developer",
+      "project": "fullstack",
+      "task": "다음 기능을 백엔드 API 와 프론트 화면까지 함께 구현해 주세요. 테스트도 추가해 주세요.\n- 요구사항:\n- API(경로/요청/응답):\n- 화면:"
+    },
     {
       "name": "버그 수정",
       "role": "developer",

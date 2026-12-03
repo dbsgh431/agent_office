@@ -138,9 +138,12 @@ function verbOf(tok) {
 // 결과: { decision, reason, writes }  (writes: 파일 시스템을 바꿀 수 있는 명령인가 — 읽기 전용 역할 차단용)
 const R = (r, writes) => ({ ...r, writes });
 
-function evalGit(tokens) {
+function evalGit(tokens, ctx) {
   let i = 1;
   while (tokens[i]?.startsWith('-')) {
+    // `git -C <폴더> ...`: 작업 폴더 안의 하위 폴더(풀스택 작업의 backend/ frontend/ 등)를 가리킬 때만 허용한다
+    if (tokens[i] === '-C' && tokens[i + 1] && tokens[i + 2] && !tokens[i + 1].startsWith('-') && !tokens[i + 1].startsWith('~') && !/[$`%]/.test(tokens[i + 1])
+        && ctx?.worktree && isInside(ctx.worktree, resolveIn(ctx.worktree, tokens[i + 1]))) { i += 2; continue; }
     if (/^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path)/.test(tokens[i])) {
       return R(ask('git 이 다른 저장소/설정을 가리킬 수 있는 옵션을 사용합니다.'), true);
     }
@@ -227,7 +230,7 @@ function evalSegment(tokens, ctx) {
     const risky = tokens.slice(1).some((t) => /^(-[a-zA-Z]*[rRfF][a-zA-Z]*|--recursive|--force|\/[sSqQ]|-recurse|-force)$/i.test(t));
     return R(risky ? deny('재귀/강제 삭제는 허용되지 않습니다.') : ask('파일 삭제는 승인이 필요합니다.'), true);
   }
-  if (verb === 'git') return evalGit(tokens);
+  if (verb === 'git') return evalGit(tokens, ctx);
   if (NPM_LIKE.has(verb)) return evalNpmLike(verb, tokens);
   if (['npx', 'pnpx', 'bunx'].includes(verb)) return R(ask('npx 는 패키지를 내려받아 실행합니다.'), true);
   if (['gradlew', 'gradle', 'mvnw', 'mvn'].includes(verb)) return evalGradleMaven(verb, tokens);

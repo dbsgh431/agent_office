@@ -29,7 +29,7 @@ export function loadProjects({ env, root, roles }) {
     const repo = env.OFFICE_REPO ? path.resolve(env.OFFICE_REPO) : null;
     return {
       source: repo ? 'OFFICE_REPO' : null,
-      projects: repo ? [{ id: 'default', name: path.basename(repo) || '기본 저장소', repo, setup: [], copy: [], promptHeader: '' }] : [],
+      projects: repo ? [{ id: 'default', name: path.basename(repo) || '기본 저장소', repos: [{ dir: '', repo, setup: [], copy: [] }], repo, setup: [], copy: [], promptHeader: '' }] : [],
       templates: [],
     };
   }
@@ -41,28 +41,54 @@ export function loadProjects({ env, root, roles }) {
 
   const base = path.dirname(file);
   const seen = new Set();
+  const DIR_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,29}$/;
+
+  /** 저장소 하나의 설정: repo / setup / copy (+ 여러 저장소일 때는 작업 폴더 안의 하위 폴더 이름 dir) */
+  function parseRepo(r, where, { needDir }) {
+    if (!r || typeof r !== 'object') throw bad(file, `${where}: 객체여야 합니다.`);
+    if (typeof r.repo !== 'string' || !r.repo.trim()) throw bad(file, `${where}.repo: 저장소 경로가 필요합니다.`);
+    let dir = '';
+    if (needDir || r.dir != null) {
+      if (typeof r.dir !== 'string' || !DIR_RE.test(r.dir) || r.dir.toLowerCase() === '.git') throw bad(file, `${where}.dir: 영문/숫자/._- 1~30자의 폴더 이름이어야 합니다 (예: backend).`);
+      dir = r.dir;
+    }
+    const setup = r.setup ?? [];
+    if (!Array.isArray(setup) || setup.length > MAX_SETUP || setup.some((c) => typeof c !== 'string' || !c.trim() || c.length > 300)) {
+      throw bad(file, `${where}.setup: 문자열 명령의 배열(최대 ${MAX_SETUP}개, 각 300자 이하)이어야 합니다.`);
+    }
+    const copy = r.copy ?? [];
+    if (!Array.isArray(copy) || copy.length > MAX_COPY) throw bad(file, `${where}.copy: 경로 배열(최대 ${MAX_COPY}개)이어야 합니다.`);
+    return { dir, repo: path.resolve(base, r.repo), setup: setup.map((c) => c.trim()), copy: copy.map((c, j) => checkRelative(file, `${where}.copy[${j}]`, c)) };
+  }
+
   const projects = raw.projects.map((p, i) => {
     const where = `projects[${i}]`;
     if (!p || typeof p !== 'object') throw bad(file, `${where}: 객체여야 합니다.`);
     if (typeof p.id !== 'string' || !ID_RE.test(p.id)) throw bad(file, `${where}.id: 영문 소문자/숫자/하이픈 1~20자여야 합니다.`);
     if (seen.has(p.id)) throw bad(file, `${where}.id: "${p.id}" 가 중복되었습니다.`);
     seen.add(p.id);
-    if (typeof p.repo !== 'string' || !p.repo.trim()) throw bad(file, `${where}.repo: 저장소 경로가 필요합니다.`);
-    const repo = path.resolve(base, p.repo);
-    const setup = p.setup ?? [];
-    if (!Array.isArray(setup) || setup.length > MAX_SETUP || setup.some((c) => typeof c !== 'string' || !c.trim() || c.length > 300)) {
-      throw bad(file, `${where}.setup: 문자열 명령의 배열(최대 ${MAX_SETUP}개, 각 300자 이하)이어야 합니다.`);
-    }
-    const copy = p.copy ?? [];
-    if (!Array.isArray(copy) || copy.length > MAX_COPY) throw bad(file, `${where}.copy: 경로 배열(최대 ${MAX_COPY}개)이어야 합니다.`);
     const header = p.promptHeader ?? '';
     if (typeof header !== 'string' || header.length > 4000) throw bad(file, `${where}.promptHeader: 4000자 이하의 문자열이어야 합니다.`);
+
+    let repos;
+    if (p.repos != null) { // 풀스택: 한 작업이 여러 저장소를 함께 다룬다
+      if (p.repo != null || p.setup != null || p.copy != null) throw bad(file, `${where}: "repos" 를 쓸 때는 repo/setup/copy 를 프로젝트에 직접 쓰지 말고 repos 안에 쓰세요.`);
+      if (!Array.isArray(p.repos) || !p.repos.length || p.repos.length > 5) throw bad(file, `${where}.repos: 1~5개의 배열이어야 합니다.`);
+      repos = p.repos.map((r, j) => parseRepo(r, `${where}.repos[${j}]`, { needDir: p.repos.length > 1 }));
+      const dirs = new Set(repos.map((r) => r.dir));
+      if (dirs.size !== repos.length) throw bad(file, `${where}.repos: dir 이름이 중복되었습니다.`);
+      const paths = new Set(repos.map((r) => r.repo));
+      if (paths.size !== repos.length) throw bad(file, `${where}.repos: 같은 저장소 경로가 두 번 들어 있습니다.`);
+    } else {
+      repos = [parseRepo(p, where, { needDir: false })];
+    }
     return {
       id: p.id,
       name: typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 40) : p.id,
-      repo,
-      setup: setup.map((c) => c.trim()),
-      copy: copy.map((c, j) => checkRelative(file, `${where}.copy[${j}]`, c)),
+      repos,
+      repo: repos.map((r) => r.repo).join(' + '), // 화면 표시용
+      setup: repos.flatMap((r) => r.setup), // 호환/요약용
+      copy: repos.flatMap((r) => r.copy),
       promptHeader: header.trim(),
     };
   });

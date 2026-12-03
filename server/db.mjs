@@ -8,7 +8,7 @@ const AGENT_COLUMNS = new Set([
   'name', 'role', 'task', 'status', 'current', 'thought', 'branch', 'worktree', 'pid',
   'updated_at', 'cost_usd', 'turns', 'result', 'exit_code',
   'base_sha', 'base_branch', 'started_at', 'finished_at', 'merged_at', 'merge_sha', 'discarded_at',
-  'parent_id', 'context', 'project',
+  'parent_id', 'context', 'project', 'repos',
 ]);
 
 const clip = (v, n) => (v == null ? null : String(v).slice(0, n));
@@ -37,7 +37,7 @@ export function openDb(dataDir) {
   // 이전 버전으로 만든 DB 에는 없는 컬럼을 추가한다 (기존 데이터는 그대로 유지)
   const have = new Set(db.prepare('PRAGMA table_info(agents)').all().map((c) => c.name));
   for (const [col, type] of [['base_sha', 'TEXT'], ['base_branch', 'TEXT'], ['started_at', 'INTEGER'], ['finished_at', 'INTEGER'],
-    ['merged_at', 'INTEGER'], ['merge_sha', 'TEXT'], ['discarded_at', 'INTEGER'], ['parent_id', 'TEXT'], ['context', 'TEXT'], ['project', 'TEXT']]) {
+    ['merged_at', 'INTEGER'], ['merge_sha', 'TEXT'], ['discarded_at', 'INTEGER'], ['parent_id', 'TEXT'], ['context', 'TEXT'], ['project', 'TEXT'], ['repos', 'TEXT']]) {
     if (!have.has(col)) db.exec(`ALTER TABLE agents ADD COLUMN ${col} ${type}`);
   }
 
