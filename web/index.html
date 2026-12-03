@@ -236,6 +236,16 @@
   .dbody { overflow: auto; padding: 14px 16px; flex: 1; }
   .dfoot { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
   .dfoot .sp { flex: 1; }
+  .dfollow { padding: 10px 16px 0; border-top: 1px solid var(--line); background: var(--panel); }
+  .dfollow label { display: block; font-size: 12.5px; font-weight: 700; margin-bottom: 5px; }
+  .dfollow label small { font-weight: 400; color: var(--muted); }
+  .dfollow .row { display: flex; gap: 8px; align-items: flex-end; }
+  .dfollow textarea { flex: 1; resize: vertical; min-height: 44px; max-height: 220px; font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  .convo { margin-bottom: 14px; display: flex; flex-direction: column; gap: 6px; }
+  .convo .turn { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 13px; background: var(--bg); }
+  .convo .turn.me { border-color: var(--accent); }
+  .convo .who { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+  .convo .txt { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
   .kv { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 5px 10px; font-size: 13px; margin-bottom: 14px; }
   .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
   .kv dd.mono { font: 12px var(--mono); }
@@ -420,6 +430,13 @@
     <button type="button" role="tab" data-tab="log">로그</button>
   </div>
   <div class="dbody" id="dBody"></div>
+  <form class="dfollow" id="dFollow" hidden>
+    <label for="dFollowText">추가 지시 <small id="dFollowHint"></small></label>
+    <div class="row">
+      <textarea id="dFollowText" rows="2" maxlength="8000" placeholder="예) 버튼 색을 조금 더 진하게 하고, 실패 메시지는 한 줄로 줄여 주세요"></textarea>
+      <button type="submit" class="primary" id="dFollowSend">보내기</button>
+    </div>
+  </form>
   <div class="dfoot" id="dFoot"></div>
 </aside>
 <dialog id="composer" class="composer" aria-labelledby="cTitle">
@@ -796,7 +813,7 @@ function render() {
 
 // ── 활동 로그 ──
 const KIND = {
-  queued: '접수', start: '시작', setup: '준비', allow: '도구', exec: '실행', ask: '승인 요청', approved: '승인함', rejected: '거부함', deny: '차단',
+  queued: '접수', message: '추가 지시', start: '시작', setup: '준비', allow: '도구', exec: '실행', ask: '승인 요청', approved: '승인함', rejected: '거부함', deny: '차단',
   result: '완료', exit: '종료', failed: '실패', stop: '중지', cleanup: '정리', notice: '안내', merged: '머지', 'merge-failed': '머지 실패', discarded: '폐기',
 };
 const LOG_GROUPS = [
@@ -976,7 +993,7 @@ function boardCard(a, colId) {
   if (a.status === 'queued') acts.append(el('button', { class: 'btn-sm danger', type: 'button', onclick: stop(() => act(`/api/agents/${a.id}/stop`, '대기열에서 취소함')) }, '취소'));
   else if (ACTIVE.has(a.status)) acts.append(el('button', { class: 'btn-sm danger', type: 'button', onclick: stop(() => act(`/api/agents/${a.id}/stop`, '중지 요청함')) }, '중지'));
   else if (colId === 'review') acts.append(el('button', { class: 'btn-sm primary', type: 'button', onclick: stop(() => openDrawer(a.id, 'changes')) }, '검토하기'));
-  else if (colId === 'closed' && canContinue(a)) acts.append(el('button', { class: 'btn-sm', type: 'button', onclick: stop(() => openContinue(a)) }, '이어서 지시'));
+  else if (colId === 'closed' && canContinue(a)) acts.append(el('button', { class: 'btn-sm', type: 'button', onclick: stop(() => openContinue(a)) }, '새 작업으로 이어가기'));
   if (acts.children.length) card.append(acts);
   return card;
 }
@@ -990,7 +1007,7 @@ function openDrawer(id, tab) {
   refresh().catch((e) => toast(e.message));
 }
 function closeDrawer() {
-  drawerId = null; $('drawer').hidden = true; drawerSig = '';
+  drawerId = null; $('drawer').hidden = true; drawerSig = ''; paintFollow(null);
   if (state && view === 'office') renderOffice();
 }
 $('dClose').addEventListener('click', closeDrawer);
@@ -998,13 +1015,63 @@ for (const b of document.querySelectorAll('.dtabs button')) {
   b.addEventListener('click', () => { drawerTab = b.dataset.tab; drawerSig = ''; renderDrawer(); });
 }
 
+/** 추가 지시(같은 폴더·브랜치·대화에서 이어가기)를 보낼 수 있는 작업인지 */
+const canFollowUp = (a) => TERMINAL.has(a.status) && Boolean(a.worktree) && !a.merged_at && !a.discarded_at && !openChildOf(a);
+const followDrafts = new Map(); // 작업별로 쓰던 추가 지시 (화면이 다시 그려져도 남도록)
+let followFor = null;
+function paintFollow(a) {
+  const box = $('dFollow'), ta = $('dFollowText');
+  const show = Boolean(a && canFollowUp(a));
+  if (followFor !== (a?.id ?? null)) { // 다른 작업을 열었으면 그 작업의 초안으로 바꾼다
+    if (followFor) followDrafts.set(followFor, ta.value);
+    followFor = a?.id ?? null;
+    ta.value = followFor ? followDrafts.get(followFor) ?? '' : '';
+  }
+  box.hidden = !show;
+  if (!show) return;
+  $('dFollowHint').textContent = a.has_session
+    ? '— 같은 대화·작업 폴더·브랜치에서 이어서 합니다 (Ctrl+Enter)'
+    : '— 대화 기록이 없어, 지금까지의 지시와 최종 응답을 참고 자료로 넘겨 같은 브랜치에서 이어갑니다 (Ctrl+Enter)';
+}
+async function sendFollow(e) {
+  e?.preventDefault();
+  const a = state?.agents.find((x) => x.id === followFor);
+  const text = $('dFollowText').value.trim();
+  if (!a || !text) { $('dFollowText').focus(); return; }
+  $('dFollowSend').disabled = true;
+  try {
+    await api(`/api/agents/${a.id}/message`, { method: 'POST', body: JSON.stringify({ text }) });
+    followDrafts.delete(a.id); $('dFollowText').value = '';
+    toast('추가 지시를 보냈습니다');
+    drawerTab = 'overview'; drawerSig = '';
+  } catch (err) { toast(err.message); }
+  $('dFollowSend').disabled = false;
+  refresh();
+}
+$('dFollow').addEventListener('submit', sendFollow);
+$('dFollowText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendFollow(e); });
+$('dFollowText').addEventListener('input', () => { if (followFor) followDrafts.set(followFor, $('dFollowText').value); });
+
+/** 추가 지시가 있었던 작업은 주고받은 내용을 대화처럼 보여 준다 */
+function convoNodes(a) {
+  const evs = drawerEvents.filter((e) => e.agent_id === a.id && (e.kind === 'message' || e.kind === 'result'));
+  if (!evs.some((e) => e.kind === 'message')) return [];
+  const turn = (me, who, txt) => el('div', { class: 'turn' + (me ? ' me' : '') }, el('div', { class: 'who' }, who), el('div', { class: 'txt' }, txt));
+  return [el('div', { class: 'dsec' }, '대화'), el('div', { class: 'convo' },
+    turn(true, '처음 지시', a.task),
+    ...evs.map((e) => e.kind === 'message'
+      ? turn(true, `추가 지시 · ${new Date(e.ts).toLocaleTimeString()}`, e.detail ?? e.summary)
+      : turn(false, `응답 · ${new Date(e.ts).toLocaleTimeString()}`, e.detail ?? e.summary)))];
+}
+
 function renderDrawer() {
-  if (!drawerId || !state) return;
+  if (!drawerId || !state) { paintFollow(null); return; }
   const a = state.agents.find((x) => x.id === drawerId);
   if (!a) { closeDrawer(); return; }
+  paintFollow(a);
   if (drawerTab === 'changes') wantChanges(a, RUNNING.has(a.status) ? 4000 : 0);
   const c = changesCache.get(a.id);
-  const sig = JSON.stringify([a, drawerTab, diffFile, diffText.length, c?.key, c?.loading, drawerTab === 'log' ? drawerEvents.length : 0]);
+  const sig = JSON.stringify([a, drawerTab, diffFile, diffText.length, c?.key, c?.loading, drawerTab !== 'changes' ? drawerEvents.length : 0]);
   if (sig === drawerSig) return;
   drawerSig = sig;
 
@@ -1023,13 +1090,13 @@ function renderDrawer() {
   else if (ACTIVE.has(a.status)) foot.append(el('button', { class: 'danger', type: 'button', onclick: () => act(`/api/agents/${a.id}/stop`, '중지 요청함') }, '중지'));
   else if (needsReview(a)) {
     foot.append(el('button', { class: 'primary', type: 'button', onclick: () => doMerge(a) }, `${a.base_branch || '기준 브랜치'} 에 머지`));
-    if (canContinue(a)) foot.append(el('button', { type: 'button', onclick: () => openContinue(a) }, '이어서 지시'));
+    if (canContinue(a)) foot.append(el('button', { type: 'button', onclick: () => openContinue(a), title: '이 브랜치 위에 새 작업(새 브랜치)을 만들어 이어갑니다. 역할을 바꿀 때 쓰세요' }, '새 작업으로 이어가기'));
     foot.append(el('span', { class: 'sp' }));
     if (openChildOf(a)) foot.append(el('span', { class: 'meta' }, '이어진 작업이 남아 있어 폐기할 수 없습니다'));
     else foot.append(el('button', { class: 'danger', type: 'button', onclick: () => doDiscard(a) }, '결과 폐기'));
   } else {
     foot.append(el('span', { class: 'meta' }, a.merged_at ? `머지됨 (${a.merge_sha ?? ''})` : a.discarded_at ? '폐기됨' : '정리됨'));
-    if (canContinue(a)) foot.append(el('span', { class: 'sp' }), el('button', { type: 'button', onclick: () => openContinue(a) }, '이어서 지시'));
+    if (canContinue(a)) foot.append(el('span', { class: 'sp' }), el('button', { type: 'button', onclick: () => openContinue(a), title: '이 브랜치 위에 새 작업(새 브랜치)을 만들어 이어갑니다. 역할을 바꿀 때 쓰세요' }, '새 작업으로 이어가기'));
   }
 }
 
@@ -1054,6 +1121,12 @@ function overviewNodes(a) {
   if (needsReview(a)) nodes.push(el('div', { class: 'reviewhint' }, '작업이 끝났습니다. "변경 내용" 탭에서 diff 를 확인한 뒤 아래에서 머지하거나 폐기하세요.'));
   nodes.push(dl);
   if (a.worktree) nodes.push(folderRow(a));
+  const convo = convoNodes(a);
+  if (convo.length) {
+    nodes.push(...convo);
+    if (ACTIVE.has(a.status) && (a.current || a.thought)) nodes.push(el('div', { class: 'dsec' }, '지금 하는 일'), el('div', { class: 'block' }, [shortPath(a.current), a.thought && `“${a.thought}”`].filter(Boolean).join('\n')));
+    return nodes;
+  }
   nodes.push(el('div', { class: 'dsec' }, '지시한 작업'), el('div', { class: 'block' }, a.task));
   if (ACTIVE.has(a.status) && (a.current || a.thought)) {
     nodes.push(el('div', { class: 'dsec' }, '지금 하는 일'), el('div', { class: 'block' }, [shortPath(a.current), a.thought && `“${a.thought}”`].filter(Boolean).join('\n')));

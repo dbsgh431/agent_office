@@ -336,6 +336,20 @@ export function createReview({ config, db, broadcast, isRunning }) {
     });
   }
 
+  /** 추가 지시를 받아도 되는지 확인하고, 머지·폐기와 겹치지 않게 같은 직렬화 안에서 대기열에 올린다(enqueue) */
+  function prepareFollowUp(a, enqueue) {
+    return serial(async () => {
+      const cur = db.getAgent(a.id) ?? a; // 기다리는 사이에 머지·폐기됐을 수 있다
+      if (isRunning(cur.id) || BUSY.includes(cur.status)) throw httpError(409, '실행 중이거나 대기 중인 작업입니다.');
+      if (cur.merged_at) throw httpError(409, '이미 머지된 작업입니다. "새 작업으로 이어가기"를 쓰세요.');
+      if (cur.discarded_at) throw httpError(409, '폐기된 작업에는 추가 지시할 수 없습니다.');
+      if (!liveWorktree(cur)) throw httpError(409, '작업 폴더가 정리되어 같은 자리에서 이어갈 수 없습니다. "새 작업으로 이어가기"를 쓰세요.');
+      const child = openChild(cur);
+      if (child) throw httpError(409, `이 작업에서 이어진 작업「${child.name}」이 진행 중입니다. 그 작업에 지시하세요.`);
+      enqueue();
+    });
+  }
+
   // ── 충돌 예상 경고 ──
   // 같은 프로젝트에서 아직 머지되지 않은 서로 다른 작업이 같은 파일을 건드리면, 나중에 머지할 때 충돌할 가능성이 높다.
   // 또한 작업을 시작한 뒤 기준 브랜치가 바뀌어(다른 작업이 머지됨) 같은 파일을 건드린 경우도 알려 준다.
@@ -402,5 +416,5 @@ export function createReview({ config, db, broadcast, isRunning }) {
   }
 
   const inval = (fn) => async (...args) => { try { return await fn(...args); } finally { overlapCache.at = 0; } }; // 머지/폐기 뒤에는 겹침 계산을 다시 한다
-  return { changes, fileDiff, merge: inval(merge), discard: inval(discard), prepareContinue, isOpen, overlaps };
+  return { changes, fileDiff, merge: inval(merge), discard: inval(discard), prepareContinue, prepareFollowUp: inval(prepareFollowUp), isOpen, overlaps };
 }

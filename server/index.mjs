@@ -162,7 +162,7 @@ export async function startServer(config) {
       maxBudgetUsd: config.maxBudgetUsd,
       now: Date.now(),
       roles: Object.fromEntries(Object.entries(config.roles).map(([k, v]) => [k, { label: v.label, description: v.description, bash: v.bash, writePaths: v.writePaths ?? null, prompt: v.prompt }])),
-      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, ...a }) => ({ ...a, has_context: Boolean(context), tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
+      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, ...a }) => ({ ...a, has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
       approvals: db.listPendingApprovals(),
       rules: rules.list(),
       recentApprovals: db.listRecentApprovals(10),
@@ -221,8 +221,13 @@ export async function startServer(config) {
         return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, parentId: m0[1], commit: b.commit === true, model: b.model || null }));
       }
 
+      if (req.method === 'POST' && (m0 = /^\/api\/agents\/([\w-]+)\/message$/.exec(url.pathname))) {
+        const b = await readBody(req);
+        return json(res, 200, await runner.followUp(m0[1], b.text));
+      }
+
       let m;
-      if (req.method === 'POST' && (m = /^\/api\/agents\/([\w-]+)\/(stop|cleanup)$/.exec(url.pathname))) {
+      if (req.method === 'POST' && (m =/^\/api\/agents\/([\w-]+)\/(stop|cleanup)$/.exec(url.pathname))) {
         if (m[2] === 'stop') runner.stop(m[1]); else await runner.cleanup(m[1]);
         return json(res, 200, { ok: true });
       }
