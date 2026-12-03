@@ -159,7 +159,7 @@ export async function startServer(config) {
       maxAgents: config.maxAgents,
       maxBudgetUsd: config.maxBudgetUsd,
       now: Date.now(),
-      roles: Object.fromEntries(Object.entries(config.roles).map(([k, v]) => [k, { label: v.label, description: v.description }])),
+      roles: Object.fromEntries(Object.entries(config.roles).map(([k, v]) => [k, { label: v.label, description: v.description, bash: v.bash, writePaths: v.writePaths ?? null, prompt: v.prompt }])),
       agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, ...a }) => ({ ...a, has_context: Boolean(context), tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
       approvals: db.listPendingApprovals(),
       rules: rules.list(),
