@@ -1,0 +1,32 @@
+{
+  "projects": [
+    {
+      "id": "api",
+      "name": "백엔드 (Spring Boot)",
+      "repo": "C:/work/backend",
+      "copy": ["src/main/resources/application-local.yml"],
+      "setup": [],
+      "promptHeader": "이 저장소는 Spring Boot 백엔드입니다. 기존 패키지 구조와 네이밍 규칙을 따르고, 변경한 로직에는 테스트를 추가하세요. 테스트는 gradlew.bat test 로 실행합니다."
+    },
+    {
+      "id": "web",
+      "name": "프론트 (Nuxt 4)",
+      "repo": "C:/work/frontend",
+      "copy": [".env"],
+      "setup": ["npm ci"],
+      "promptHeader": "이 저장소는 Nuxt 4 프론트엔드입니다. 기존 컴포넌트/컴포저블 구조를 따르고, 타입 오류가 없게 하세요. 검증은 npm run lint 와 npm run build 로 합니다."
+    }
+  ],
+  "templates": [
+    {
+      "name": "버그 수정",
+      "role": "developer",
+      "task": "다음 버그를 재현하고 원인을 찾아 고쳐 주세요. 회귀를 막는 테스트도 추가해 주세요.\n- 증상:\n- 기대 동작:\n- 재현 방법:"
+    },
+    {
+      "name": "코드 리뷰",
+      "role": "reviewer",
+      "task": "현재 브랜치의 변경 사항을 리뷰해 주세요. 버그 가능성, 누락된 예외 처리, 테스트 부족, 보안 문제를 우선으로 봐 주세요."
+    }
+  ]
+}

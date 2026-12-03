@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+// 테스트용 가짜 `claude` — 실제 Claude Code 처럼 --settings 의 훅 명령을 실행해 서버와 대화합니다.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('9.9.9 (Claude Code, fake)'); process.exit(0); }
+const settingsPath = args[args.indexOf('--settings') + 1];
+const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+const hookCmd = settings.hooks.PreToolUse[0].hooks[0].command;
+
+let prompt = '';
+for await (const c of process.stdin) prompt += c;
+
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const base = { session_id: 'fake', cwd: process.cwd() };
+
+function hook(event) {
+  const r = spawnSync(hookCmd, { shell: true, input: JSON.stringify({ ...base, ...event }), encoding: 'utf8', env: process.env });
+  if (!event.hook_event_name.startsWith('Pre')) return null;
+  try { return JSON.parse(r.stdout).hookSpecificOutput.permissionDecision; } catch { return `ERR:${r.stdout}|${r.stderr}`; }
+}
+const pre = (tool_name, tool_input) => hook({ hook_event_name: 'PreToolUse', tool_name, tool_input });
+
+// 결과물 검토/머지 테스트용: 작업 문구에 표식이 있으면 파일을 만들고 커밋(또는 커밋 안 하고 남김)한 뒤 바로 끝낸다.
+// 표식은 "이번 작업" 부분에서만 찾는다 (이어서 지시일 때 앞 작업의 문구가 섞여 들어오므로)
+const T = prompt.includes('## 이번 작업') ? prompt.split('## 이번 작업').pop() : prompt;
+if (/MAKE_CHANGE|LEAVE_DIRTY|EDIT_README|SLOW_TASK|ADD_UNIQUE|DIRTY_UNIQUE|DUMP_PROMPT/.test(T)) {
+  const git = (...a) => spawnSync('git', a, { cwd: process.cwd(), encoding: 'utf8' });
+  if (/SLOW_TASK/.test(T)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number((/SLOW_TASK=(\d+)/.exec(T) ?? [])[1] ?? 1500));
+  if (/MAKE_CHANGE/.test(T)) {
+    fs.writeFileSync('feature.txt', `hello from agent\nsecond line\n${process.env.AGENT_ID}\n`);
+    git('add', 'feature.txt'); git('-c', 'user.name=fake', '-c', 'user.email=fake@example.com', 'commit', '-m', 'add feature.txt');
+  }
+  if (/EDIT_README/.test(T)) {
+    fs.writeFileSync('README.md', 'changed by agent\n');
+    git('add', 'README.md'); git('-c', 'user.name=fake', '-c', 'user.email=fake@example.com', 'commit', '-m', 'edit README');
+  }
+  const ID = process.env.AGENT_ID;
+  const commitFile = (f, body, msg) => { fs.writeFileSync(f, body); git('add', f); git('-c', 'user.name=fake', '-c', 'user.email=fake@example.com', 'commit', '-m', msg); };
+  if (/ADD_UNIQUE/.test(T)) commitFile(`unique-${ID}.txt`, `unique ${ID}\n`, `add unique-${ID}.txt`);
+  if (/DUMP_PROMPT/.test(T)) commitFile(`prompt-${ID}.txt`, prompt, `dump prompt ${ID}`);
+  if (/DIRTY_UNIQUE/.test(T)) fs.writeFileSync(`dirty-${ID}.txt`, 'uncommitted\n');
+  if (/LEAVE_DIRTY/.test(T)) fs.writeFileSync('notes.txt', 'not committed\n');
+  out({ type: 'result', subtype: 'success', total_cost_usd: 0.01, num_turns: 1, result: '변경 완료' });
+  process.exit(0);
+}
+
+out({ type: 'system', subtype: 'init' });
+out({ type: 'assistant', message: { content: [{ type: 'text', text: '작업을 시작합니다.' }] } });
+
+// (시각 확인용) 임시 폴더에 fake-claude-step-ms 파일이 있으면 Read 직후 그만큼 멈춰서 "조사 중" 상태를 유지한다.
+const stepFile = path.join(os.tmpdir(), 'fake-claude-step-ms');
+const stepMs = fs.existsSync(stepFile) ? Number(fs.readFileSync(stepFile, 'utf8')) || 0 : 0;
+const nap = () => { if (stepMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stepMs); };
+
+const decisions = [];
+decisions.push(pre('Read', { file_path: path.join(process.cwd(), 'package.json') }));      // allow
+nap();
+decisions.push(pre('Bash', { command: 'rm -rf /' }));                                         // deny
+decisions.push(pre('Bash', { command: 'npm install left-pad' }));                             // ask → 사람이 승인
+decisions.push(pre('Bash', { command: 'git push origin HEAD' }));                             // ask → 사람이 거부
+decisions.push(pre('Write', { file_path: '../escape.txt', content: 'x' }));                   // deny
+hook({ hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: {} });
+hook({ hook_event_name: 'Stop' });
+
+const report = {
+  decisions,
+  promptHasTask: prompt.includes('로그인 API'),
+  promptHasRole: prompt.includes('개발자 에이전트'),
+  hasAgentId: Boolean(process.env.AGENT_ID),
+  hasOfficeUrl: Boolean(process.env.OFFICE_URL),
+  leakedSecret: Boolean(process.env.SECRET_TEST_VAR),
+  hasMaxBudget: args.includes('--max-budget-usd'),
+  powershellToolOff: process.env.CLAUDE_CODE_USE_POWERSHELL_TOOL === '0',
+  hookCmd,
+};
+out({ type: 'result', subtype: 'success', total_cost_usd: 0.0123, num_turns: 3, result: JSON.stringify(report) });

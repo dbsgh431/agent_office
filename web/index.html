@@ -1,0 +1,1200 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Office</title>
+<style>
+  :root {
+    --bg: #f5f4f0; --panel: #ffffff; --ink: #1f2328; --muted: #6a7078; --line: #e3e1da;
+    --accent: #2f5d50; --accent-ink: #ffffff; --warn: #a15c07; --warn-bg: #fff4dd;
+    --bad: #b3261e; --bad-bg: #fde8e6; --good: #2f6f3e; --good-bg: #e6f3e9; --info: #3b5b8f; --info-bg: #e8eefa;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "D2Coding", monospace;
+    --floor: #efece4; --desk: #d8c7a8; --desk-edge: #b9a582; --shelf: #c9b48f; --rug: #e4eadf; --sofa: #9bb3a8; --skin: #f1c9a5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --floor: #1b1c1e; --desk: #5a4e3b; --desk-edge: #7a6a50; --shelf: #6b5a3f; --rug: #26302a; --sofa: #3f5a50; --skin: #d9b08c;
+      --bg: #17181a; --panel: #1f2123; --ink: #e8e6e1; --muted: #9a9ea5; --line: #33363a;
+      --accent: #6fb39f; --accent-ink: #10201b; --warn: #f0b45a; --warn-bg: #3a2c10;
+      --bad: #f2877f; --bad-bg: #3d1f1d; --good: #7cc58b; --good-bg: #1d3323; --info: #8fb0ea; --info-bg: #1f2b44;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { margin: 0; font-size: 17px; }
+  header .repo { color: var(--muted); font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header .conn { margin-left: auto; font-size: 12px; color: var(--muted); }
+  main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(320px, 1fr); gap: 16px; padding: 16px 20px; align-items: start; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 16px; }
+  section h2 { margin: 0 0 10px; font-size: 14px; display: flex; gap: 8px; align-items: center; }
+  .count { font-weight: 600; background: var(--info-bg); color: var(--info); border-radius: 999px; padding: 0 8px; font-size: 12px; }
+  .count.hot { background: var(--warn-bg); color: var(--warn); }
+  form.new { display: grid; grid-template-columns: 150px 1fr auto; gap: 8px; align-items: start; }
+  form.new textarea { grid-column: 1 / -1; order: 3; min-height: 72px; resize: vertical; }
+  select, input, textarea { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.danger { color: var(--bad); }
+  button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+  .agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--bg); }
+  .card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card .top { display: flex; align-items: center; gap: 8px; }
+  .card .name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+  .st-working, .st-researching, .st-thinking, .st-starting { background: var(--info-bg); color: var(--info); }
+  .st-waiting_approval { background: var(--warn-bg); color: var(--warn); }
+  .st-done { background: var(--good-bg); color: var(--good); }
+  .st-failed { background: var(--bad-bg); color: var(--bad); }
+  .st-stopped, .st-lost { background: var(--line); color: var(--muted); }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .task { margin: 6px 0 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .cur { font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .thought { font-size: 12px; margin-top: 4px; color: var(--ink); opacity: .8; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .actions button { padding: 3px 9px; font-size: 12px; }
+  .empty { color: var(--muted); padding: 8px 0; }
+  .approval { border: 1px solid var(--warn); background: var(--warn-bg); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .approval .who { font-size: 12px; color: var(--muted); }
+  .approval pre { margin: 6px 0; padding: 8px; background: var(--panel); border-radius: 6px; font: 12px var(--mono); white-space: pre-wrap; word-break: break-all; max-height: 160px; overflow: auto; }
+  .approval .why { font-size: 12px; color: var(--warn); }
+  .approval .btns { display: flex; gap: 8px; margin-top: 8px; }
+  .log { font: 12px var(--mono); max-height: 460px; overflow: auto; }
+  .log div { padding: 2px 0; border-bottom: 1px dashed var(--line); display: grid; grid-template-columns: 62px 78px 1fr; gap: 6px; }
+  .log pre.errout { margin: 2px 0 6px; padding: 6px 8px; background: var(--bad-bg); color: var(--bad); border-radius: 6px; white-space: pre-wrap; word-break: break-all; font: 12px var(--mono); }
+  .log .t { color: var(--muted); }
+  .log .k { font-weight: 600; }
+  .k-deny, .k-rejected, .k-exit { color: var(--bad); }
+  .k-ask { color: var(--warn); }
+  .k-approved, .k-result { color: var(--good); }
+  .k-allow { color: var(--muted); }
+  .log .s { overflow-wrap: anywhere; }
+  .result { white-space: pre-wrap; font-size: 12px; max-height: 260px; overflow: auto; background: var(--bg); border-radius: 6px; padding: 8px; margin-top: 8px; }
+  .banner { margin: 12px 20px 0; padding: 10px 14px; border: 1px solid var(--bad); background: var(--bad-bg); color: var(--bad); border-radius: 8px; font-weight: 600; }
+  .banner small { display: block; margin-top: 4px; font-weight: 400; color: var(--ink); }
+  /* ───── 2D 오피스 ───── */
+  .office { display: block; width: 100%; height: auto; border-radius: 8px; }
+  .office .floor { fill: var(--floor); }
+  .office .zone { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+  .office .zone-label { fill: var(--muted); font-size: 12px; font-weight: 600; }
+  .office .desk { fill: var(--desk); stroke: var(--desk-edge); stroke-width: 1.5; }
+  .office .monitor { fill: #2b3138; } .office .kb { fill: var(--desk-edge); }
+  .office .desk-label { fill: var(--muted); font-size: 10px; text-anchor: middle; }
+  .office .shelf { fill: var(--shelf); stroke: var(--desk-edge); } .office .book { stroke: var(--panel); stroke-width: 2; opacity: .8; }
+  .office .rug { fill: var(--rug); } .office .sofa { fill: var(--sofa); }
+  .office .tray { fill: var(--panel); stroke: var(--desk-edge); stroke-width: 1.5; }
+  .office .door { fill: var(--desk-edge); }
+  .office .inbox-text { font-size: 12px; text-anchor: middle; fill: var(--muted); }
+  .office .inbox-text.hot { fill: var(--warn); font-weight: 700; }
+  .office .badge-dot { fill: var(--bad); } .office .badge-num { fill: #fff; font-size: 10px; font-weight: 700; text-anchor: middle; }
+  .office .mover { transition: transform 1.5s cubic-bezier(.45, 0, .25, 1); }
+  .office .mover.nomove { transition: none; }
+  .office .avatar { cursor: pointer; outline: none; }
+  .office .avatar.static { cursor: default; }
+  .office .shadow { fill: #000; opacity: .14; }
+  .office .head { fill: var(--skin); } .office .eye { fill: #2b3138; }
+  .office .body { stroke: rgba(0,0,0,.25); stroke-width: 1; }
+  .office .chest { font-size: 13px; text-anchor: middle; }
+  .office .ring { fill: none; stroke: var(--accent); stroke-width: 2.5; opacity: 0; }
+  .office .avatar.sel .ring, .office .avatar:focus-visible .ring { opacity: 1; }
+  .office .alert { fill: var(--warn); stroke: var(--panel); stroke-width: 1.5; display: none; }
+  .office .alert-mark { fill: #fff; font-size: 12px; font-weight: 800; text-anchor: middle; display: none; }
+  .office .tag-bg { fill: var(--panel); stroke: var(--line); opacity: .94; }
+  .office .tag-text { fill: var(--ink); font-size: 11px; text-anchor: middle; }
+  .office .bubble-bg { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+  .office .bubble-text { fill: var(--ink); font-size: 11px; }
+  .office .bubble.wait .bubble-bg { fill: var(--warn-bg); stroke: var(--warn); }
+  .office .bubble.bad .bubble-bg { fill: var(--bad-bg); stroke: var(--bad); }
+  .office .avatar.st-working .inner { animation: bob .55s ease-in-out infinite; }
+  .office .avatar.st-waiting_approval .alert, .office .avatar.st-waiting_approval .alert-mark { display: block; animation: pulse 1s ease-in-out infinite; }
+  .office .avatar.st-done .inner, .office .avatar.st-stopped .inner, .office .avatar.st-lost .inner { opacity: .7; }
+  .office .avatar.st-failed .body { stroke: var(--bad); stroke-width: 2.5; }
+  @keyframes bob { 50% { transform: translateY(-2.5px); } }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) {
+    .office .mover { transition: none !important; }
+    .office .avatar .inner, .office .alert, .office .alert-mark { animation: none !important; }
+  }
+  .toast { position: fixed; right: 16px; bottom: 16px; background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.on { opacity: .95; }
+  /* ───── v3: 상태 보드 / 상세 패널 ───── */
+  header .grow { flex: 1; }
+  header .conn { margin-left: 0; }
+  .summary { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .chip { display: inline-flex; gap: 6px; align-items: baseline; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); font-size: 12px; color: var(--muted); }
+  .chip b { font-size: 15px; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .chip.hot { background: var(--warn-bg); border-color: var(--warn); color: var(--warn); } .chip.hot b { color: var(--warn); }
+  .chip.review { background: var(--info-bg); border-color: var(--info); color: var(--info); } .chip.review b { color: var(--info); }
+  main { grid-template-columns: minmax(0, 1fr) 340px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+  .right { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; }
+  @media (max-width: 1100px) { .right { position: static; max-height: none; } }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin: -4px 0 12px; }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 6px 14px; color: var(--muted); }
+  .tabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink); font-weight: 600; }
+  .board { display: grid; grid-template-columns: repeat(5, minmax(200px, 1fr)); gap: 10px; align-items: start; overflow-x: auto; padding-bottom: 4px; }
+  .col { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-height: 110px; }
+  .col h3 { margin: 0 0 8px; font-size: 13px; display: flex; flex-wrap: wrap; gap: 2px 6px; align-items: center; }
+  .col .sub { font-weight: 400; font-size: 11px; color: var(--muted); flex-basis: 100%; }
+  .col .cards { display: flex; flex-direction: column; gap: 8px; }
+  .col .none { color: var(--muted); font-size: 12px; padding: 6px 2px; }
+  .more { font-size: 12px; padding: 3px 8px; align-self: flex-start; }
+  .bcard { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+  .bcard:hover { border-color: var(--accent); border-left-color: inherit; }
+  .bcard:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .bcard.s-run { border-left-color: var(--info); } .bcard.s-wait { border-left-color: var(--warn); }
+  .bcard.s-ok { border-left-color: var(--good); } .bcard.s-bad { border-left-color: var(--bad); } .bcard.s-idle { border-left-color: var(--muted); }
+  .bcard .nm { display: flex; gap: 6px; align-items: center; }
+  .bcard .nm b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .bcard .role { font-size: 11px; color: var(--muted); }
+  .bcard .tk { margin: 4px 0; font-size: 13px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .bcard .live { font: 11.5px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bcard .live.wait { color: var(--warn); font-weight: 600; }
+  .bcard .live .pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--info); margin-right: 5px; animation: pulse 1.2s ease-in-out infinite; }
+  .bcard .errline { font-size: 12px; color: var(--bad); margin-top: 3px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .bcard .okline { font-size: 12px; color: var(--muted); margin-top: 3px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .bcard .st { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; color: var(--muted); margin-top: 5px; font-variant-numeric: tabular-nums; }
+  .pill { font-size: 11px; padding: 0 7px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); }
+  .pill.add { color: var(--good); } .pill.del { color: var(--bad); } .pill.warn { color: var(--warn); border-color: var(--warn); } .pill.ok { color: var(--good); border-color: var(--good); }
+  .bcard .actions { margin-top: 6px; }
+  .btn-sm { padding: 2px 9px; font-size: 12px; }
+  .k-setup { color: var(--info); }
+  .k-queued, .k-discarded { color: var(--muted); } .k-merged { color: var(--good); } .k-merge-failed { color: var(--bad); }
+  .log div.clk { cursor: pointer; } .log div.clk:hover { background: var(--bg); }
+  /* 상세 패널 */
+  .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(700px, 100vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -10px 0 30px rgba(0, 0, 0, .22); display: flex; flex-direction: column; z-index: 20; }
+  .drawer[hidden] { display: none; }
+  .dh { display: flex; gap: 10px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .dh h2 { margin: 0; font-size: 16px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dtabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+  .dtabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 14px; color: var(--muted); }
+  .dtabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink); font-weight: 600; }
+  .dbody { overflow: auto; padding: 14px 16px; flex: 1; }
+  .dfoot { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
+  .kv { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 5px 10px; font-size: 13px; margin-bottom: 14px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .kv dd.mono { font: 12px var(--mono); }
+  .dsec { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .block { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; margin-bottom: 14px; font-size: 13px; max-height: 300px; overflow: auto; }
+  .block.err { color: var(--bad); background: var(--bad-bg); border-color: var(--bad); }
+  .sumline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; font-size: 13px; }
+  .commits { margin: 0 0 14px; padding: 0; list-style: none; font: 12px var(--mono); }
+  .commits li { padding: 2px 0; display: flex; gap: 8px; } .commits .sha { color: var(--muted); }
+  .files { margin-bottom: 12px; }
+  .files .f { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 6px; padding: 4px 6px; border-radius: 6px; cursor: pointer; font: 12px var(--mono); align-items: center; }
+  .files .f:hover, .files .f.sel { background: var(--info-bg); }
+  .files .f .p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  .files .f .n { color: var(--muted); } .files .f .n .a { color: var(--good); } .files .f .n .d { color: var(--bad); }
+  .stl { font-weight: 700; text-align: center; } .stl-A, .stl-U { color: var(--good); } .stl-D { color: var(--bad); } .stl-M { color: var(--warn); }
+  .diff { font: 12px/1.5 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 52vh; }
+  .diff div { white-space: pre; padding: 0 10px; min-height: 1.5em; }
+  .diff .a { background: var(--good-bg); } .diff .d { background: var(--bad-bg); } .diff .h { color: var(--info); background: var(--info-bg); } .diff .m { color: var(--muted); }
+  /* v4: 승인 규칙 / 이어서 지시 / 폴더 열기 */
+  .approval .btns { flex-wrap: wrap; }
+  .approval .btns button { font-size: 12px; padding: 4px 10px; }
+  .approval .btns .primary { font-size: 13px; padding: 5px 14px; }
+  details.rules { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
+  details.rules summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+  .rule { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 0; font-size: 12px; border-bottom: 1px dashed var(--line); }
+  .rule .rt { color: var(--muted); } .rule code { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lineage { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .lineage.next { color: var(--info); }
+  .folderrow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: -6px 0 14px; }
+  .dfoot .sp { flex: 1; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink); padding: 18px 20px; width: min(580px, 92vw); }
+  dialog::backdrop { background: rgba(0, 0, 0, .45); }
+  dialog h3 { margin: 0 0 6px; font-size: 15px; }
+  dialog .row { display: grid; grid-template-columns: 150px 1fr; gap: 8px; margin: 10px 0 8px; }
+  dialog textarea { width: 100%; min-height: 120px; resize: vertical; }
+  dialog .foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+  dialog .warn { font-size: 12px; color: var(--warn); background: var(--warn-bg); border-radius: 6px; padding: 6px 9px; margin: 8px 0 0; white-space: pre-wrap; }
+  /* v5: 다중 저장소 / 템플릿 / 충돌 경고 */
+  form.new.multi { grid-template-columns: 150px 170px 1fr auto; }
+  .tmplrow { display: flex; gap: 8px; align-items: center; margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+  .tmplrow select { max-width: 320px; }
+  .proj { display: inline-block; font-size: 10.5px; padding: 0 6px; border-radius: 8px; background: var(--info-bg, rgba(80,120,200,.14)); color: var(--info); margin-left: 4px; vertical-align: 1px; }
+  .overlap { font-size: 11.5px; color: var(--warn); background: var(--warn-bg); border-radius: 6px; padding: 4px 8px; margin-top: 6px; }
+  .overlapbox { margin: 0 0 12px; padding: 8px 10px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 12.5px; }
+  .overlapbox b { display: block; margin-bottom: 4px; }
+  .overlapbox code { font: 12px var(--mono); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Agent Office</h1>
+  <span class="repo" id="repo"></span>
+  <span class="grow"></span>
+  <button id="notifyBtn" class="btn-sm" type="button" aria-pressed="false" title="승인이 필요하거나 작업이 끝나면 알려 줍니다">🔔 알림 꺼짐</button>
+  <span class="conn" id="conn">연결 중…</span>
+</header>
+<div class="banner" id="banner" role="alert" hidden></div>
+<div class="summary" id="summary" aria-live="polite"></div>
+<main>
+  <div class="left">
+    <section>
+      <h2>새 작업</h2>
+      <form class="new" id="newForm">
+        <select id="role" aria-label="역할"></select>
+        <select id="project" aria-label="저장소" hidden></select>
+        <input id="name" placeholder="이름 (선택)" maxlength="40" aria-label="이름">
+        <button class="primary" type="submit">투입</button>
+        <textarea id="task" placeholder="할 일을 구체적으로 적어 주세요. 예) 로그인 API에 실패 횟수 제한을 추가하고 테스트까지 작성해 주세요." required maxlength="8000" aria-label="작업 내용"></textarea>
+      </form>
+      <p class="hint"><span id="roleHint"></span></p>
+      <div class="tmplrow" id="tmplRow" hidden><label for="tmpl">템플릿</label><select id="tmpl" aria-label="작업 템플릿"></select></div>
+      <p class="hint"><label><input type="checkbox" id="multi"> 여러 작업을 한 번에 — 빈 줄로 구분한 덩어리마다 별도 에이전트로 투입</label></p>
+      <p class="hint" id="slotHint"></p>
+    </section>
+    <section>
+      <div class="tabs" role="tablist" aria-label="화면">
+        <button type="button" role="tab" id="tabBoard" aria-selected="true">보드</button>
+        <button type="button" role="tab" id="tabOffice" aria-selected="false">오피스</button>
+      </div>
+      <div id="viewBoard"><div class="board" id="board"></div></div>
+      <div id="viewOffice" hidden>
+        <svg class="office" id="office" viewBox="0 0 900 446" role="group" aria-label="에이전트 오피스 평면도"></svg>
+        <p class="hint">책상 = 작업 중 · 자료실 = 조사 중 · 결재함 앞 = 승인 대기 · 휴게실 = 끝났지만 확인이 필요한 작업. 머지하거나 폐기하면 퇴근합니다. 에이전트를 클릭하면 상세가 열립니다.</p>
+      </div>
+    </section>
+  </div>
+  <div class="right">
+    <section>
+      <h2>결재함 <span class="count" id="apCount">0</span></h2>
+      <div id="approvals"></div>
+      <details class="rules" id="rulesBox">
+        <summary>저장된 승인 규칙 <span class="count" id="ruleCount">0</span></summary>
+        <div id="rulesList"></div>
+        <p class="hint">"항상 허용"으로 저장한 규칙입니다. 정책이 거부(deny)하는 명령은 규칙으로도 허용되지 않습니다.</p>
+      </details>
+    </section>
+    <section>
+      <h2>활동 로그 <span class="meta">· 줄을 클릭하면 해당 작업의 상세</span></h2>
+      <div class="log" id="log" aria-live="polite"></div>
+    </section>
+  </div>
+</main>
+<aside class="drawer" id="drawer" role="dialog" aria-label="작업 상세" hidden>
+  <div class="dh"><h2 id="dTitle"></h2><span id="dBadge"></span><button type="button" id="dClose" aria-label="닫기">✕</button></div>
+  <div class="dtabs" role="tablist">
+    <button type="button" role="tab" data-tab="overview">개요</button>
+    <button type="button" role="tab" data-tab="changes">변경 내용</button>
+    <button type="button" role="tab" data-tab="log">로그</button>
+  </div>
+  <div class="dbody" id="dBody"></div>
+  <div class="dfoot" id="dFoot"></div>
+</aside>
+<dialog id="contDlg">
+  <form id="contForm">
+    <h3 id="contTitle"></h3>
+    <p class="hint" id="contInfo"></p>
+    <div class="row"><select id="contRole" aria-label="역할"></select><input id="contName" placeholder="이름 (선택)" maxlength="40" aria-label="이름"></div>
+    <textarea id="contTask" required maxlength="8000" placeholder="이어서 할 일을 적어 주세요. 예) 방금 만든 로그인 잠금 로직에 잠금 해제 시각을 응답에 추가하고 테스트도 고쳐 주세요." aria-label="이어서 할 작업"></textarea>
+    <div class="warn" id="contWarn" hidden></div>
+    <div class="foot"><button type="button" id="contCancel">취소</button><button type="submit" class="primary">이어서 시작</button></div>
+  </form>
+</dialog>
+<div class="toast" id="toast"></div>
+
+<script>
+const TOKEN = '__OFFICE_TOKEN__';
+const $ = (id) => document.getElementById(id);
+const STATUS = {
+  queued: '대기', starting: '시작 중', working: '작업 중', researching: '조사 중', thinking: '생각 중',
+  waiting_approval: '승인 대기', done: '완료', failed: '실패', stopped: '중지됨', lost: '연결 끊김',
+};
+const RUNNING = new Set(['starting', 'working', 'researching', 'thinking']);
+const ACTIVE = new Set([...RUNNING, 'waiting_approval']);
+const TERMINAL = new Set(['done', 'failed', 'stopped', 'lost']);
+const isClosed = (a) => TERMINAL.has(a.status) && Boolean(a.merged_at || a.discarded_at || !a.worktree);
+const needsReview = (a) => TERMINAL.has(a.status) && !isClosed(a);
+const isOpenTask = (a) => !TERMINAL.has(a.status) || !isClosed(a);
+const openChildOf = (a) => state.agents.find((x) => x.parent_id === a.id && isOpenTask(x)) ?? null;
+const parentOf = (a) => (a.parent_id ? state.agents.find((x) => x.id === a.parent_id) ?? null : null);
+const canContinue = (a) => TERMINAL.has(a.status) && !a.discarded_at && !openChildOf(a);
+
+let state = null, events = [], drawerEvents = [];
+let view = 'board', drawerId = null, drawerTab = 'overview', diffFile = null, diffText = '', showAllClosed = false;
+const changesCache = new Map(); // id -> { key, data, at, loading }
+let overlaps = {}; // agentId -> [{ with, name, files, count }]
+const prevStatus = new Map();
+let firstLoad = true;
+let boardSig = '', drawerSig = '';
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {
+    ...opts,
+    headers: { 'content-type': 'application/json', 'x-office-token': TOKEN, ...(opts.headers || {}) },
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+let toastTimer = null;
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), Math.min(9000, Math.max(2600, msg.length * 90)));
+}
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === false || v == null) continue;
+    if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const k of kids) if (k != null && k !== false) e.append(k);
+  return e;
+}
+const hhmmss = (ts) => {
+  const d = new Date(ts), p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+const fmtDur = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}초`;
+  if (s < 3600) return `${Math.floor(s / 60)}분 ${s % 60}초`;
+  return `${Math.floor(s / 3600)}시간 ${Math.floor((s % 3600) / 60)}분`;
+};
+const money = (n) => `$${(n || 0).toFixed(n >= 10 ? 2 : 3)}`;
+const firstText = (s, n = 140) => String(s ?? '').trim().replace(/\s+/g, ' ').slice(0, n);
+
+// ───────────────────────── 알림 ─────────────────────────
+let notifyOn = false;
+try { notifyOn = localStorage.getItem('office.notify') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted'; } catch { /* 저장소를 못 쓰면 꺼진 채로 */ }
+function paintNotifyBtn() {
+  const b = $('notifyBtn');
+  b.textContent = notifyOn ? '🔔 알림 켜짐' : '🔔 알림 꺼짐';
+  b.setAttribute('aria-pressed', String(notifyOn));
+}
+let actx = null;
+function beep() {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.connect(g); g.connect(actx.destination);
+    o.frequency.value = 880; g.gain.setValueAtTime(0.07, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + 0.25);
+    o.start(); o.stop(actx.currentTime + 0.26);
+  } catch { /* 소리는 선택 사항 */ }
+}
+function notify(title, body, urgent) {
+  if (!notifyOn) return;
+  try {
+    if (Notification.permission === 'granted') {
+      const n = new Notification(title, { body, tag: title });
+      n.onclick = () => { window.focus(); n.close(); };
+    }
+  } catch { /* 알림 불가 */ }
+  if (urgent) beep();
+}
+$('notifyBtn').addEventListener('click', async () => {
+  if (typeof Notification === 'undefined') { toast('이 브라우저는 알림을 지원하지 않습니다.'); return; }
+  if (notifyOn) notifyOn = false;
+  else {
+    const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    if (perm !== 'granted') { toast('브라우저에서 알림이 차단되어 있습니다. 주소창 왼쪽 아이콘에서 허용해 주세요.'); return; }
+    notifyOn = true; beep();
+  }
+  try { localStorage.setItem('office.notify', notifyOn ? '1' : '0'); } catch { /* 무시 */ }
+  paintNotifyBtn();
+});
+paintNotifyBtn();
+
+function detectTransitions() {
+  for (const a of state.agents) {
+    const prev = prevStatus.get(a.id);
+    if (!firstLoad && prev && prev !== a.status) {
+      if (a.status === 'waiting_approval') notify(`승인이 필요합니다 — ${a.name}`, a.current || '', true);
+      else if (a.status === 'done') notify(`완료: ${a.name}`, firstText(a.result, 100), false);
+      else if (a.status === 'failed') notify(`실패: ${a.name}`, firstText(a.result, 100), true);
+    }
+    prevStatus.set(a.id, a.status);
+  }
+  firstLoad = false;
+}
+
+// ───────────────────────── 데이터 ─────────────────────────
+const keyOf = (a) => `${a.status}:${a.updated_at}:${a.worktree ? 1 : 0}:${a.merged_at || ''}:${a.discarded_at || ''}`;
+function wantChanges(a, minGap = 0) {
+  const c = changesCache.get(a.id);
+  if (c?.loading) return;
+  if (c && c.key === keyOf(a)) return;
+  if (c && Date.now() - c.at < minGap) return;
+  loadChanges(a);
+}
+async function loadChanges(a) {
+  const prev = changesCache.get(a.id);
+  changesCache.set(a.id, { ...(prev || {}), loading: true });
+  const key = keyOf(a);
+  let data;
+  try { data = await api(`/api/agents/${a.id}/changes`); } catch (e) {
+    data = { available: false, reason: e.message, files: [], commits: [], uncommitted: [], totals: { files: 0, added: 0, deleted: 0 } };
+  }
+  changesCache.set(a.id, { key, data, at: Date.now(), loading: false });
+  renderBoard(); renderDrawer();
+}
+
+async function refresh() {
+  state = await api('/api/state');
+  const [ev, dev, ov] = await Promise.all([api('/api/events'), drawerId ? api(`/api/events?agent=${encodeURIComponent(drawerId)}`) : null, api('/api/overlaps').catch(() => null)]);
+  events = ev.events; drawerEvents = dev?.events ?? [];
+  overlaps = ov?.overlaps ?? {};
+  detectTransitions();
+  render();
+}
+
+// ───────────────────────── 화면 ─────────────────────────
+function render() {
+  $('repo').textContent = state.projects.length ? `저장소: ${state.projects.map((p) => (state.projects.length > 1 ? `${p.name} (${p.repo})` : p.repo)).join(' · ')}` : '⚠ 작업 저장소가 설정되지 않아 에이전트를 투입할 수 없습니다 (OFFICE_REPO 또는 office.config.json)';
+  const psel = $('project');
+  if (state.projects.length > 1 && psel.options.length !== state.projects.length) {
+    const keep = psel.value; psel.replaceChildren();
+    for (const p of state.projects) psel.append(el('option', { value: p.id, title: p.repo }, p.name));
+    if (keep) psel.value = keep;
+  }
+  psel.hidden = state.projects.length < 2;
+  $('newForm').classList.toggle('multi', state.projects.length > 1);
+  const tsel = $('tmpl');
+  if (state.templates.length && tsel.options.length !== state.templates.length + 1) {
+    tsel.replaceChildren(el('option', { value: '' }, '— 템플릿으로 채우기 —'));
+    state.templates.forEach((t, i) => tsel.append(el('option', { value: String(i) }, t.name + (t.project ? ` · ${state.projects.find((p) => p.id === t.project)?.name ?? t.project}` : ''))));
+  }
+  $('tmplRow').hidden = !state.templates.length;
+  const banner = $('banner');
+  if (state.claude && !state.claude.ok) {
+    banner.replaceChildren(
+      `⚠ Claude Code(claude)를 실행할 수 없어 에이전트를 투입할 수 없습니다 — ${state.claude.error}`,
+      el('small', {}, "설치 후 새 PowerShell 창에서 'claude --version' 이 되는지 확인하고, 그 창에서 서버(node server/index.mjs)를 다시 실행하세요. 설치 후 최초 1회는 터미널에서 'claude' 를 실행해 로그인해야 합니다."));
+    banner.hidden = false;
+  } else banner.hidden = true;
+  if (state.claude?.ok) $('conn').title = `claude ${state.claude.version}`;
+  const sel = $('role');
+  if (!sel.options.length) {
+    for (const [id, r] of Object.entries(state.roles)) sel.append(el('option', { value: id }, r.label));
+    sel.onchange = () => { $('roleHint').textContent = state.roles[sel.value].description; };
+    sel.onchange();
+  }
+
+  const ag = state.agents;
+  const running = ag.filter((a) => ACTIVE.has(a.status)).length;
+  const queued = ag.filter((a) => a.status === 'queued').length;
+  const waiting = ag.filter((a) => a.status === 'waiting_approval').length;
+  const review = ag.filter(needsReview).length;
+  const total = ag.reduce((n, a) => n + (a.cost_usd || 0), 0);
+  const chip = (cls, label, value) => el('span', { class: `chip ${cls}` }, label, el('b', {}, String(value)));
+  $('summary').replaceChildren(
+    chip('', '실행 중', `${running} / ${state.maxAgents}`),
+    chip('', '대기', queued),
+    chip(waiting ? 'hot' : '', '승인 대기', waiting),
+    chip(review ? 'review' : '', '확인 필요', review),
+    chip('', '누적 비용', money(total)));
+  $('slotHint').textContent = `동시에 ${state.maxAgents}명까지 실행하고, 넘치면 대기열에서 순서대로 시작합니다. 작업당 비용 상한 $${state.maxBudgetUsd}.`;
+
+  // 결재함
+  $('apCount').textContent = state.approvals.length;
+  $('apCount').classList.toggle('hot', state.approvals.length > 0);
+  const base = state.approvals.length ? `(${state.approvals.length}) ` : '';
+  document.title = `${base}Agent Office`;
+  const ab = $('approvals'); ab.replaceChildren();
+  if (!state.approvals.length) ab.append(el('div', { class: 'empty' }, '승인 대기 중인 요청이 없습니다.'));
+  for (const p of state.approvals) {
+    const who = ag.find((a) => a.id === p.agent_id);
+    let shown = p.summary;
+    try { const d = JSON.parse(p.detail); shown = d.command ?? d.file_path ?? d.url ?? JSON.stringify(d, null, 2); } catch { /* 요약 그대로 */ }
+    ab.append(el('div', { class: 'approval' },
+      el('div', { class: 'who' }, `${who?.name ?? p.agent_id} · ${p.tool} · ${hhmmss(p.ts)}`),
+      el('pre', {}, shown),
+      el('div', { class: 'why' }, p.reason || ''),
+      el('div', { class: 'btns' },
+        el('button', { class: 'primary', onclick: () => decide(p.id, 'allow') }, '승인'),
+        el('button', { title: '이 작업이 끝날 때까지 같은 명령은 다시 묻지 않습니다', onclick: () => decide(p.id, 'allow', { remember: 'task' }) }, '이 작업 동안 허용'),
+        el('button', { title: '앞으로 모든 작업에서 같은 명령을 묻지 않습니다', onclick: () => rememberAlways(p, shown) }, '항상 허용…'),
+        el('button', { class: 'danger', onclick: () => decide(p.id, 'deny') }, '거부'))));
+  }
+  $('ruleCount').textContent = state.rules.length;
+  const rl = $('rulesList'); rl.replaceChildren();
+  if (!state.rules.length) rl.append(el('div', { class: 'empty' }, '저장된 규칙이 없습니다.'));
+  for (const r of state.rules) {
+    rl.append(el('div', { class: 'rule' }, el('span', { class: 'rt' }, r.tool),
+      el('code', { title: r.value }, r.value + (r.kind === 'prefix' ? ' …' : '')),
+      el('button', { class: 'btn-sm danger', type: 'button', onclick: () => delRule(r) }, '삭제')));
+  }
+
+  // 활동 로그 (전체)
+  const log = $('log'); const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+  log.replaceChildren();
+  const names = Object.fromEntries(ag.map((a) => [a.id, a.name]));
+  for (const e of events) for (const node of logRow(e, names[e.agent_id] ?? e.agent_id, true)) log.append(node);
+  if (stick) log.scrollTop = log.scrollHeight;
+
+  renderBoard();
+  if (view === 'office') renderOffice();
+  renderDrawer();
+}
+
+function logRow(e, who, clickable) {
+  const row = el('div', { class: clickable ? 'clk' : '', ...(clickable ? { title: '상세 열기' } : {}), ...(clickable ? { onclick: () => openDrawer(e.agent_id, 'log') } : {}) },
+    el('span', { class: 't' }, hhmmss(e.ts)),
+    el('span', { class: `k k-${e.kind}` }, e.kind),
+    el('span', { class: 's', title: e.detail || '' }, (who ? `[${who}] ` : '') + (e.summary ?? '')));
+  const out = [row];
+  // 실패 원인(stderr)은 툴팁에 숨기지 않고 바로 보이게 한다
+  if (e.kind === 'exit' && e.detail) out.push(el('pre', { class: 'errout' }, e.detail));
+  return out;
+}
+
+// ── 보드 ──
+const COLS = [
+  { id: 'queued', title: '대기', sub: '자리가 나면 시작', test: (a) => a.status === 'queued' },
+  { id: 'running', title: '진행 중', sub: '', test: (a) => RUNNING.has(a.status) },
+  { id: 'approval', title: '승인 대기', sub: '결재함에서 처리', test: (a) => a.status === 'waiting_approval' },
+  { id: 'review', title: '확인 필요', sub: '결과 검토 → 머지/폐기', test: needsReview },
+  { id: 'closed', title: '마감', sub: '머지·폐기·정리됨', test: isClosed },
+];
+const CLOSED_LIMIT = 6;
+
+function boardSignature() {
+  return JSON.stringify([showAllClosed, state.agents.map((a) => [a.id, a.status, a.updated_at, a.current, a.thought, a.cost_usd, a.turns, a.tools, a.blocked, a.merged_at, a.discarded_at, a.worktree ? 1 : 0, a.parent_id, JSON.stringify(overlaps[a.id] ?? null), changesCache.get(a.id)?.key ?? null, changesCache.get(a.id)?.loading ?? null])]);
+}
+function renderBoard() {
+  if (!state || view !== 'board') return;
+  const sig = boardSignature();
+  if (sig === boardSig) return;
+  boardSig = sig;
+  const board = $('board'); board.replaceChildren();
+  for (const col of COLS) {
+    let list = state.agents.filter(col.test);
+    const by = (f) => (x, y) => (f(y) ?? 0) - (f(x) ?? 0);
+    if (col.id === 'queued') list.sort((x, y) => x.created_at - y.created_at);
+    else if (col.id === 'running' || col.id === 'approval') list.sort((x, y) => (x.started_at ?? x.created_at) - (y.started_at ?? y.created_at));
+    else list.sort(by((a) => a.finished_at ?? a.updated_at));
+    const total = list.length;
+    if (col.id === 'closed' && !showAllClosed) list = list.slice(0, CLOSED_LIMIT);
+    const cards = el('div', { class: 'cards' });
+    if (!list.length) cards.append(el('div', { class: 'none' }, '없음'));
+    for (const a of list) cards.append(boardCard(a, col.id));
+    if (col.id === 'closed' && total > CLOSED_LIMIT) {
+      cards.append(el('button', { class: 'more', type: 'button', onclick: () => { showAllClosed = !showAllClosed; boardSig = ''; renderBoard(); } }, showAllClosed ? '접기' : `전체 ${total}개 보기`));
+    }
+    board.append(el('div', { class: 'col' },
+      el('h3', {}, col.title, el('span', { class: 'count' + (total && (col.id === 'approval' || col.id === 'review') ? ' hot' : '') }, String(total)), col.sub ? el('span', { class: 'sub' }, col.sub) : null),
+      cards));
+  }
+}
+
+const projName = (a) => (state.projects.length > 1 ? state.projects.find((p) => p.id === a.project)?.name ?? a.project ?? state.projects[0]?.name : null);
+const repoPathOf = (a) => (state.projects.find((p) => p.id === a.project) ?? (a.project ? null : state.projects[0]))?.repo ?? '(저장소)';
+function overlapLine(o) {
+  const f = o.files.join(', ') + (o.count > o.files.length ? ` 외 ${o.count - o.files.length}개` : '');
+  return o.with ? `「${o.name}」과(와) 같은 파일을 수정했습니다: ${f}` : `${o.name}: ${f}`;
+}
+function overlapNodes(a, compact) {
+  const list = overlaps[a.id];
+  if (!list?.length) return [];
+  if (compact) return [el('div', { class: 'overlap', title: list.map(overlapLine).join('\n') }, `⚠ 충돌 예상 — ${list.map((o) => (o.with ? `「${o.name}」` : `${o.name.split(' ')[0]} 브랜치의 새 변경`)).join(', ')} · 파일 ${list.reduce((n, o) => n + o.count, 0)}개 겹침`)];
+  return [el('div', { class: 'overlapbox' }, el('b', {}, '⚠ 나중에 머지할 때 충돌할 수 있습니다'), ...list.map((o) => el('div', {}, overlapLine(o))))];
+}
+
+function lineageNodes(a) {
+  const out = [];
+  const p = parentOf(a), c = openChildOf(a);
+  if (p) out.push(el('div', { class: 'lineage' }, `↳ 「${p.name}」에서 이어짐`));
+  if (c) out.push(el('div', { class: 'lineage next' }, `→ 이어진 작업: ${c.name} (${STATUS[c.status] ?? c.status})`));
+  return out;
+}
+
+function elapsedSpan(a) {
+  const start = a.status === 'queued' ? a.created_at : (a.started_at ?? a.created_at);
+  const end = TERMINAL.has(a.status) ? (a.finished_at ?? a.updated_at) : null;
+  const s = el('span', { class: 'tick', 'data-start': start, ...(end ? { 'data-end': end } : {}) }, fmtDur((end ?? Date.now()) - start));
+  return a.status === 'queued' ? el('span', {}, '대기 ', s) : el('span', {}, '⏱ ', s);
+}
+
+function changeChips(a) {
+  const c = changesCache.get(a.id);
+  if (!c || (c.loading && !c.data)) return el('span', { class: 'pill' }, '변경 확인 중…');
+  const d = c.data;
+  if (!d.available) return el('span', { class: 'pill' }, d.reason || '변경 정보 없음');
+  if (!d.totals.files && !d.commits.length) return el('span', { class: 'pill' }, '변경 없음');
+  return el('span', { class: 'chips' },
+    el('span', { class: 'pill' }, `파일 ${d.totals.files}`), ' ',
+    el('span', { class: 'pill add' }, `+${d.totals.added}`), ' ',
+    el('span', { class: 'pill del' }, `−${d.totals.deleted}`), ' ',
+    el('span', { class: 'pill' }, `커밋 ${d.commits.length}`),
+    d.uncommitted.length ? el('span', {}, ' ', el('span', { class: 'pill warn', title: '커밋되지 않은 파일: ' + d.uncommitted.join(', ') }, `미커밋 ${d.uncommitted.length}`)) : null);
+}
+
+function boardCard(a, colId) {
+  const cls = a.status === 'waiting_approval' ? 's-wait' : RUNNING.has(a.status) ? 's-run'
+    : a.merged_at ? 's-ok' : a.status === 'failed' ? 's-bad' : a.status === 'done' ? 's-ok' : 's-idle';
+  if (colId === 'review') wantChanges(a);
+  const roleLabel = state.roles[a.role]?.label ?? a.role;
+  const card = el('div', { class: `bcard ${cls}`, tabindex: 0, role: 'button', 'aria-label': `${a.name} 상세 열기`,
+    onclick: () => openDrawer(a.id, colId === 'review' ? 'changes' : 'overview'),
+    onkeydown: (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === card) { ev.preventDefault(); openDrawer(a.id, colId === 'review' ? 'changes' : 'overview'); } } },
+    el('div', { class: 'nm' }, el('b', { title: a.name }, a.name), el('span', { class: `badge st-${a.status}` }, STATUS[a.status] ?? a.status)),
+    el('div', { class: 'role' }, roleLabel, projName(a) ? el('span', { class: 'proj' }, projName(a)) : null),
+    ...lineageNodes(a),
+    el('div', { class: 'tk', title: a.task }, a.task));
+
+  if (RUNNING.has(a.status)) {
+    const text = a.current || (a.status === 'thinking' ? (a.thought ? `“${firstText(a.thought, 80)}”` : '생각 중…') : '작업 중');
+    card.append(el('div', { class: 'live', title: a.current || a.thought || '' }, el('span', { class: 'pulse' }), text));
+  } else if (a.status === 'waiting_approval') {
+    card.append(el('div', { class: 'live wait', title: a.current || '' }, `⏳ ${(a.current || '승인 대기').replace('승인 대기 — ', '')}`));
+  } else if (a.status === 'failed') {
+    card.append(el('div', { class: 'errline' }, firstText(a.result, 160) || '실패했습니다. 상세의 로그를 확인하세요.'));
+  } else if (a.status === 'done' && a.result) {
+    card.append(el('div', { class: 'okline' }, firstText(a.result, 140)));
+  }
+
+  const st = el('div', { class: 'st' }, elapsedSpan(a));
+  if (a.status !== 'queued') st.append(el('span', {}, money(a.cost_usd)), el('span', { title: '허용된 도구 호출 수' }, `🔧 ${a.tools ?? 0}`));
+  if (a.blocked) st.append(el('span', { title: '정책 또는 사람이 막은 호출 수' }, `🚫 ${a.blocked}`));
+  card.append(st);
+
+  if (colId === 'review') card.append(el('div', { class: 'st' }, changeChips(a)));
+  if (colId === 'review' || ACTIVE.has(a.status)) card.append(...overlapNodes(a, true));
+  if (colId === 'closed') {
+    card.append(el('div', { class: 'st' }, a.merged_at ? el('span', { class: 'pill ok' }, `머지됨 ${a.merge_sha ?? ''}`) : a.discarded_at ? el('span', { class: 'pill' }, '폐기됨') : el('span', { class: 'pill' }, '정리됨')));
+  }
+
+  const acts = el('div', { class: 'actions' });
+  const stop = (fn) => (ev) => { ev.stopPropagation(); fn(); };
+  if (a.status === 'queued') acts.append(el('button', { class: 'btn-sm danger', type: 'button', onclick: stop(() => act(`/api/agents/${a.id}/stop`, '대기열에서 취소함')) }, '취소'));
+  else if (ACTIVE.has(a.status)) acts.append(el('button', { class: 'btn-sm danger', type: 'button', onclick: stop(() => act(`/api/agents/${a.id}/stop`, '중지 요청함')) }, '중지'));
+  else if (colId === 'review') {
+    acts.append(
+      el('button', { class: 'btn-sm', type: 'button', onclick: stop(() => openDrawer(a.id, 'changes')) }, '변경 보기'),
+      el('button', { class: 'btn-sm primary', type: 'button', onclick: stop(() => doMerge(a)) }, '머지'),
+      canContinue(a) ? el('button', { class: 'btn-sm', type: 'button', onclick: stop(() => openContinue(a)) }, '이어서 지시') : null,
+      openChildOf(a) ? null : el('button', { class: 'btn-sm danger', type: 'button', onclick: stop(() => doDiscard(a)) }, '폐기'));
+  } else if (colId === 'closed' && canContinue(a)) {
+    acts.append(el('button', { class: 'btn-sm', type: 'button', onclick: stop(() => openContinue(a)) }, '이어서 지시'));
+  }
+  if (acts.children.length) card.append(acts);
+  return card;
+}
+
+// ── 상세 패널 ──
+function openDrawer(id, tab = 'overview') {
+  drawerId = id; drawerTab = tab; diffFile = null; diffText = ''; drawerSig = '';
+  $('drawer').hidden = false;
+  refresh().catch((e) => toast(e.message));
+}
+function closeDrawer() {
+  drawerId = null; $('drawer').hidden = true; drawerSig = '';
+  if (state && view === 'office') renderOffice();
+}
+$('dClose').addEventListener('click', closeDrawer);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawerId && !$('contDlg').open) closeDrawer(); });
+for (const b of document.querySelectorAll('.dtabs button')) {
+  b.addEventListener('click', () => { drawerTab = b.dataset.tab; drawerSig = ''; renderDrawer(); });
+}
+
+function renderDrawer() {
+  if (!drawerId || !state) return;
+  const a = state.agents.find((x) => x.id === drawerId);
+  if (!a) { closeDrawer(); return; }
+  if (drawerTab === 'changes') wantChanges(a, RUNNING.has(a.status) ? 4000 : 0);
+  const c = changesCache.get(a.id);
+  const sig = JSON.stringify([a, drawerTab, diffFile, diffText.length, c?.key, c?.loading, drawerTab === 'log' ? drawerEvents.length : 0]);
+  if (sig === drawerSig) return;
+  drawerSig = sig;
+
+  $('dTitle').textContent = a.name; $('dTitle').title = a.name;
+  $('dBadge').replaceChildren(el('span', { class: `badge st-${a.status}` }, STATUS[a.status] ?? a.status));
+  for (const b of document.querySelectorAll('.dtabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === drawerTab));
+  const body = $('dBody'); const keep = body.scrollTop;
+  body.replaceChildren();
+  if (drawerTab === 'overview') body.append(...overviewNodes(a));
+  else if (drawerTab === 'changes') body.append(...changesNodes(a));
+  else body.append(...logNodes(a));
+  body.scrollTop = keep;
+
+  const foot = $('dFoot'); foot.replaceChildren();
+  if (a.status === 'queued') foot.append(el('button', { class: 'danger', type: 'button', onclick: () => act(`/api/agents/${a.id}/stop`, '대기열에서 취소함') }, '대기열에서 취소'));
+  else if (ACTIVE.has(a.status)) foot.append(el('button', { class: 'danger', type: 'button', onclick: () => act(`/api/agents/${a.id}/stop`, '중지 요청함') }, '중지'));
+  else if (needsReview(a)) {
+    foot.append(el('button', { class: 'primary', type: 'button', onclick: () => doMerge(a) }, `${a.base_branch || '기준 브랜치'} 에 머지`));
+    if (canContinue(a)) foot.append(el('button', { type: 'button', onclick: () => openContinue(a) }, '이어서 지시'));
+    foot.append(el('span', { class: 'sp' }));
+    if (openChildOf(a)) foot.append(el('span', { class: 'meta' }, '이어진 작업이 남아 있어 폐기할 수 없습니다'));
+    else foot.append(el('button', { class: 'danger', type: 'button', onclick: () => doDiscard(a) }, '결과 폐기'));
+  } else {
+    foot.append(el('span', { class: 'meta' }, a.merged_at ? `머지됨 (${a.merge_sha ?? ''})` : a.discarded_at ? '폐기됨' : '정리됨'));
+    if (canContinue(a)) foot.append(el('span', { class: 'sp' }), el('button', { type: 'button', onclick: () => openContinue(a) }, '이어서 지시'));
+  }
+}
+
+function overviewNodes(a) {
+  const roleLabel = state.roles[a.role]?.label ?? a.role;
+  const dl = el('dl', { class: 'kv' });
+  const row = (k, v, mono) => { dl.append(el('dt', {}, k), el('dd', { class: mono ? 'mono' : '' }, v)); };
+  row('역할', roleLabel);
+  if (projName(a)) row('저장소', `${projName(a)} (${repoPathOf(a)})`);
+  row('브랜치', a.branch ? `${a.branch}  ←  ${a.base_branch ?? '?'}@${(a.base_sha ?? '').slice(0, 7)}` : '(아직 만들어지지 않음)', true);
+  row('작업 폴더', a.worktree ?? '(정리됨)', true);
+  row('시간', elapsedSpan(a));
+  row('사용량', `${money(a.cost_usd)} · ${a.turns || 0}턴 · 도구 ${a.tools ?? 0}회${a.blocked ? ` · 차단 ${a.blocked}회` : ''}`);
+  if (TERMINAL.has(a.status)) row('종료 코드', String(a.exit_code ?? '-'));
+  const par = parentOf(a), kid = openChildOf(a);
+  if (par) row('이어진 관계', `「${par.name}」에서 이어서 지시한 작업${a.has_context ? ' (앞 작업의 지시와 최종 응답이 참고 자료로 전달됨)' : ''}`);
+  if (kid) row('이어진 작업', `${kid.name} (${STATUS[kid.status] ?? kid.status})`);
+  const nodes = [...overlapNodes(a, false), dl];
+  if (a.worktree) nodes.push(folderRow(a));
+  nodes.push(el('div', { class: 'dsec' }, '지시한 작업'), el('div', { class: 'block' }, a.task));
+  if (ACTIVE.has(a.status) && (a.current || a.thought)) {
+    nodes.push(el('div', { class: 'dsec' }, '지금 하는 일'), el('div', { class: 'block' }, [a.current, a.thought && `“${a.thought}”`].filter(Boolean).join('\n')));
+  }
+  if (a.result) nodes.push(el('div', { class: 'dsec' }, a.status === 'failed' ? '실패 내용' : '최종 응답'), el('div', { class: 'block' + (a.status === 'failed' ? ' err' : '') }, a.result));
+  else if (TERMINAL.has(a.status)) nodes.push(el('div', { class: 'hint' }, '최종 응답이 없습니다. "로그" 탭에서 종료 사유를 확인하세요.'));
+  return nodes;
+}
+
+function changesNodes(a) {
+  const c = changesCache.get(a.id);
+  const head = el('div', { class: 'sumline' }, el('button', { class: 'btn-sm', type: 'button', onclick: () => { diffFile = null; diffText = ''; loadChanges(a); } }, '↻ 새로고침'));
+  if (!c || !c.data) return [head, el('div', { class: 'hint' }, '불러오는 중…')];
+  const d = c.data;
+  if (!d.available) return [head, el('div', { class: 'hint' }, d.reason || '표시할 변경 내용이 없습니다.')];
+  head.append(
+    el('span', {}, `파일 ${d.totals.files}개`), el('span', { class: 'pill add' }, `+${d.totals.added}`), el('span', { class: 'pill del' }, `−${d.totals.deleted}`),
+    el('span', {}, `커밋 ${d.commits.length}개`),
+    d.uncommitted.length ? el('span', { class: 'pill warn' }, `미커밋 ${d.uncommitted.length}개 — 머지할 때 자동 커밋됨`) : null);
+  const nodes = [head];
+  if (RUNNING.has(a.status)) nodes.push(el('div', { class: 'hint' }, '작업이 진행 중이라 변경 내용이 계속 바뀔 수 있습니다.'));
+  if (d.commits.length) {
+    nodes.push(el('div', { class: 'dsec' }, '커밋'));
+    nodes.push(el('ul', { class: 'commits' }, ...d.commits.map((m) => el('li', {}, el('span', { class: 'sha' }, m.sha), el('span', {}, m.subject)))));
+  }
+  if (!d.files.length) { nodes.push(el('div', { class: 'hint' }, '아직 바뀐 파일이 없습니다.')); return nodes; }
+  nodes.push(el('div', { class: 'dsec' }, `변경된 파일${d.truncated ? ' (일부만 표시)' : ''} — 클릭하면 diff`));
+  nodes.push(el('div', { class: 'files' }, ...d.files.map((f) => el('div', { class: 'f' + (f.path === diffFile ? ' sel' : ''), tabindex: 0, role: 'button', title: f.path,
+    onclick: () => openDiff(a, f.path), onkeydown: (ev) => { if (ev.key === 'Enter') openDiff(a, f.path); } },
+    el('span', { class: `stl stl-${f.status}` }, f.status),
+    el('span', { class: 'p' }, f.path),
+    el('span', { class: 'n' }, f.binary ? '바이너리' : el('span', {}, el('span', { class: 'a' }, `+${f.added}`), ' ', el('span', { class: 'd' }, `−${f.deleted}`)))))));
+  if (diffFile) {
+    nodes.push(el('div', { class: 'dsec' }, diffFile));
+    const box = el('div', { class: 'diff' });
+    for (const line of diffText.split('\n')) {
+      const k = line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ') ? 'm'
+        : line.startsWith('@@') ? 'h' : line.startsWith('+') ? 'a' : line.startsWith('-') ? 'd' : '';
+      box.append(el('div', { class: k }, line || ' '));
+    }
+    nodes.push(box);
+  }
+  return nodes;
+}
+async function openDiff(a, file) {
+  diffFile = file; diffText = '불러오는 중…'; drawerSig = ''; renderDrawer();
+  try { diffText = (await api(`/api/agents/${a.id}/diff?file=${encodeURIComponent(file)}`)).text; } catch (e) { diffText = `diff 를 불러오지 못했습니다: ${e.message}`; }
+  drawerSig = ''; renderDrawer();
+}
+
+function logNodes(a) {
+  const out = [];
+  if (!drawerEvents.length) out.push(el('div', { class: 'hint' }, '기록이 없습니다.'));
+  const box = el('div', { class: 'log', style: 'max-height:none' });
+  for (const e of drawerEvents) for (const n of logRow(e, null, false)) box.append(n);
+  out.push(box);
+  return out;
+}
+
+// ── 머지 / 폐기 ──
+async function doMerge(a) {
+  let ch;
+  try { ch = await api(`/api/agents/${a.id}/changes`); } catch (e) { toast(e.message); return; }
+  if (!ch.available) { toast(ch.reason || '변경 내용을 확인할 수 없습니다.'); return; }
+  if (!ch.commits.length && !ch.uncommitted.length) { toast('머지할 변경이 없습니다. 폐기하거나 정리하세요.'); return; }
+  const commit = ch.uncommitted.length > 0;
+  const lines = [
+    `「${a.name}」의 결과를 ${repoPathOf(a)} 의 "${a.base_branch}" 브랜치에 머지합니다.`,
+    `파일 ${ch.totals.files}개 · +${ch.totals.added} −${ch.totals.deleted} · 커밋 ${ch.commits.length}개`];
+  if (commit) {
+    lines.push('', `아직 커밋되지 않은 파일 ${ch.uncommitted.length}개를 자동으로 커밋해서 함께 머지합니다:`,
+      ...ch.uncommitted.slice(0, 10).map((f) => `  · ${f}`), ch.uncommitted.length > 10 ? `  … 외 ${ch.uncommitted.length - 10}개` : '');
+  }
+  if (overlaps[a.id]?.length) lines.push('', '⚠ 충돌 예상:', ...overlaps[a.id].map((o) => `  · ${overlapLine(o)}`));
+  const chain = []; for (let p = parentOf(a); p && !p.merged_at && !p.discarded_at; p = parentOf(p)) chain.push(p.name);
+  if (chain.length) lines.push('', `이어서 지시로 만든 작업이라 앞 작업(${chain.map((n) => `「${n}」`).join(', ')})의 변경도 함께 들어가고, 그 작업들도 같이 마감됩니다.`);
+  lines.push('', '머지가 끝나면 이 작업의 작업 폴더와 브랜치는 정리됩니다. 계속할까요?');
+  if (!confirm(lines.filter((l, i, arr) => l !== '' || arr[i - 1] !== '').join('\n'))) return;
+  try {
+    const r = await api(`/api/agents/${a.id}/merge`, { method: 'POST', body: JSON.stringify({ commit }) });
+    toast(`머지 완료 → ${r.into} (${r.sha})`);
+  } catch (e) { toast(e.message); }
+  refresh();
+}
+async function doDiscard(a) {
+  if (!confirm(`「${a.name}」의 결과를 폐기합니다.\n작업 폴더와 브랜치 ${a.branch ?? ''} 가 삭제되며 되돌릴 수 없습니다. 계속할까요?`)) return;
+  try { await api(`/api/agents/${a.id}/discard`, { method: 'POST', body: '{}' }); toast('폐기했습니다'); } catch (e) { toast(e.message); }
+  refresh();
+}
+
+// ── 승인 규칙 ──
+function rememberAlways(p, shown) {
+  const exact = String(shown).trim().replace(/[ \t]+/g, ' ');
+  if (p.tool === 'Bash' && !/[\r\n]/.test(exact)) {
+    const v = prompt('앞으로 모든 작업에서 아래 명령을 묻지 않고 허용합니다.\n\n· 그대로 두면 이 명령과 정확히 같은 것만 허용합니다.\n· 앞부분만 남기면 그 문장으로 시작하는 단순 명령(연결·치환이 없는 것)도 허용합니다. 예) ./gradlew test   (단어 2개 이상)\n· 정책이 거부하는 명령은 규칙으로도 허용되지 않습니다.', exact);
+    if (v == null || !v.trim()) return;
+    decide(p.id, 'allow', { remember: 'always', ...(v.trim().replace(/[ \t]+/g, ' ') === exact ? {} : { pattern: v.trim() }) });
+  } else if (confirm(`앞으로 모든 작업에서 같은 호출을 묻지 않고 허용합니다.\n\n${p.summary}\n\n저장할까요?`)) {
+    decide(p.id, 'allow', { remember: 'always' });
+  }
+}
+async function delRule(r) {
+  if (!confirm(`이 규칙을 삭제할까요? 다음부터 다시 승인을 묻습니다.\n\n${r.value}${r.kind === 'prefix' ? ' …' : ''}`)) return;
+  try { await api(`/api/rules/${r.id}`, { method: 'DELETE' }); toast('규칙을 삭제했습니다'); } catch (e) { toast(e.message); }
+  refresh();
+}
+
+// ── 이어서 지시 ──
+let contParent = null, contUncommitted = false;
+async function openContinue(a) {
+  contParent = a; contUncommitted = false;
+  const sel = $('contRole'); sel.replaceChildren();
+  for (const [id, r] of Object.entries(state.roles)) sel.append(el('option', { value: id, selected: id === a.role }, r.label));
+  $('contTitle').textContent = `「${a.name}」에 이어서 지시`;
+  $('contInfo').textContent = a.worktree && !a.merged_at
+    ? `「${a.branch}」 브랜치의 현재 상태에서 이어갑니다. 앞 작업의 지시와 최종 응답이 참고 자료로 전달됩니다. 역할을 바꾸면(예: 리뷰어) 같은 결과물을 다른 관점에서 볼 수 있습니다.`
+    : '앞 작업은 이미 정리되었으므로 현재 코드에서 이어갑니다. 앞 작업의 지시와 최종 응답이 참고 자료로 전달됩니다.';
+  $('contName').value = ''; $('contTask').value = '';
+  $('contWarn').hidden = true;
+  $('contDlg').showModal();
+  $('contTask').focus();
+  try {
+    const ch = await api(`/api/agents/${a.id}/changes`);
+    if (ch.available && ch.uncommitted.length) {
+      contUncommitted = true;
+      $('contWarn').textContent = `커밋되지 않은 파일 ${ch.uncommitted.length}개가 있어, "이어서 시작"을 누르면 자동으로 커밋한 뒤 이어갑니다:\n` + ch.uncommitted.slice(0, 8).map((f) => `  · ${f}`).join('\n') + (ch.uncommitted.length > 8 ? `\n  … 외 ${ch.uncommitted.length - 8}개` : '');
+      $('contWarn').hidden = false;
+    }
+  } catch { /* 안내만 못 보여 줄 뿐, 시작은 서버가 다시 확인한다 */ }
+}
+$('contCancel').addEventListener('click', () => $('contDlg').close());
+$('contForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  try {
+    const c = await api(`/api/agents/${contParent.id}/continue`, { method: 'POST', body: JSON.stringify({ role: $('contRole').value, name: $('contName').value, task: $('contTask').value, commit: contUncommitted }) });
+    $('contDlg').close();
+    toast(c.status === 'queued' ? `${c.name} — 대기열에 추가됨` : `${c.name} 시작됨`);
+  } catch (e) { toast(e.message); }
+  refresh();
+});
+
+// ── 작업 폴더 열기 ──
+function folderRow(a) {
+  const open = (target, label) => el('button', { class: 'btn-sm', type: 'button', onclick: () => openFolder(a, target, label) }, label);
+  return el('div', { class: 'folderrow' }, el('span', { class: 'meta' }, '작업 폴더 열기:'), open('explorer', '탐색기'), open('vscode', 'VS Code'), open('terminal', 'PowerShell'),
+    el('button', { class: 'btn-sm', type: 'button', onclick: () => copyPath(a) }, '경로 복사'));
+}
+async function openFolder(a, target, label) {
+  try { await api(`/api/agents/${a.id}/open`, { method: 'POST', body: JSON.stringify({ target }) }); toast(`${label} 로 열었습니다`); } catch (e) { toast(e.message); }
+}
+async function copyPath(a) {
+  try { await navigator.clipboard.writeText(a.worktree); toast('경로를 복사했습니다'); } catch { toast(a.worktree); }
+}
+
+// 경과 시간은 1초마다 숫자만 갱신 (화면 전체를 다시 그리지 않음)
+setInterval(() => {
+  for (const s of document.querySelectorAll('.tick')) {
+    const start = Number(s.dataset.start), end = s.dataset.end ? Number(s.dataset.end) : Date.now();
+    s.textContent = fmtDur(end - start);
+  }
+}, 1000);
+
+// ── 탭 ──
+function setView(v) {
+  view = v;
+  $('viewBoard').hidden = v !== 'board'; $('viewOffice').hidden = v !== 'office';
+  $('tabBoard').setAttribute('aria-selected', String(v === 'board')); $('tabOffice').setAttribute('aria-selected', String(v === 'office'));
+  if (state) { boardSig = ''; renderBoard(); if (v === 'office') renderOffice(); }
+}
+$('tabBoard').addEventListener('click', () => setView('board'));
+$('tabOffice').addEventListener('click', () => setView('office'));
+
+// ───────────────────────── 2D 오피스 ─────────────────────────
+const SVGNS = 'http://www.w3.org/2000/svg';
+const S = (tag, attrs = {}, ...kids) => {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  for (const k of kids) e.append(k);
+  return e;
+};
+const OW = 900, OH = 446;
+const DESKS = Array.from({ length: 8 }, (_, i) => ({ x: 90 + (i % 4) * 135, y: 128 + Math.floor(i / 4) * 122 }));
+const LIB = [{ x: 672, y: 165 }, { x: 754, y: 165 }, { x: 836, y: 165 }];
+const QUEUE = [{ x: 664, y: 392 }, { x: 748, y: 392 }, { x: 832, y: 392 }];
+const LOUNGE = Array.from({ length: 6 }, (_, i) => ({ x: 130 + i * 88, y: 402 }));
+const MANAGER = { x: 770, y: 254 };
+const ENTRANCE = { x: 30, y: 318 };
+const ROLE_LOOK = {
+  developer: { color: '#2f7d6b', icon: '💻' }, reviewer: { color: '#7a5aa6', icon: '🧐' },
+  researcher: { color: '#c07a1c', icon: '📚' }, writer: { color: '#3b78c4', icon: '✍️' },
+};
+const STATUS_ICON = { queued: '🕒', starting: '🚀', working: '⌨️', researching: '🔎', thinking: '💭', waiting_approval: '⏳', done: '✅', failed: '⚠️', stopped: '⏹', lost: '🔌' };
+const FINISHED_LABEL = { done: '완료', failed: '실패', stopped: '중지됨', lost: '연결 끊김' };
+
+const textWidth = (s) => [...s].reduce((w, ch) => w + (ch.charCodeAt(0) < 128 ? 6.4 : 11.6), 0);
+function truncate(s, max) {
+  let w = 0, out = '';
+  for (const ch of s) {
+    w += ch.charCodeAt(0) < 128 ? 6.4 : 11.6;
+    if (w > max) return out + '…';
+    out += ch;
+  }
+  return out;
+}
+
+const office = { built: false, avatars: new Map(), desk: new Map(), first: true };
+
+function buildOffice() {
+  const svg = $('office');
+  const zone = (x, y, w, h, label) => S('g', {},
+    S('rect', { class: 'zone', x, y, width: w, height: h, rx: 10 }),
+    Object.assign(S('text', { class: 'zone-label', x: x + 12, y: y + 20 }), { textContent: label }));
+  const parts = [
+    S('rect', { class: 'floor', x: 0, y: 0, width: OW, height: OH, rx: 10 }),
+    zone(16, 20, 590, 290, '개발 구역'), zone(16, 326, 590, 100, '휴게실'),
+    zone(622, 20, 262, 180, '자료실'), zone(622, 216, 262, 210, '결재함'),
+    S('rect', { class: 'door', x: 4, y: 306, width: 10, height: 24, rx: 2 }),
+  ];
+  DESKS.forEach((d, i) => parts.push(S('g', {},
+    S('rect', { class: 'desk', x: d.x - 50, y: d.y - 14, width: 100, height: 44, rx: 6 }),
+    S('rect', { class: 'monitor', x: d.x + 24, y: d.y - 10, width: 20, height: 13, rx: 2 }),
+    S('rect', { class: 'kb', x: d.x - 42, y: d.y + 10, width: 28, height: 7, rx: 2 }),
+    Object.assign(S('text', { class: 'desk-label', x: d.x, y: d.y + 45 }), { textContent: `책상 ${i + 1}` }))));
+  // 자료실: 책장 + 러그
+  parts.push(S('rect', { class: 'rug', x: 650, y: 118, width: 206, height: 76, rx: 10 }));
+  [640, 720, 800].forEach((x, n) => {
+    parts.push(S('rect', { class: 'shelf', x, y: 46, width: 74, height: 38, rx: 4 }));
+    ['#b5533c', '#3b78c4', '#c07a1c', '#2f7d6b', '#7a5aa6'].forEach((c, k) =>
+      parts.push(S('rect', { class: 'book', x: x + 8 + k * 12 + (n % 2), y: 52, width: 7, height: 26, fill: c })));
+  });
+  // 휴게실: 소파
+  parts.push(S('rect', { class: 'sofa', x: 26, y: 366, width: 84, height: 48, rx: 12 }));
+  parts.push(S('rect', { class: 'sofa', x: 26, y: 358, width: 84, height: 16, rx: 8, opacity: .75 }));
+  // 결재함: 관리자 책상 + 트레이
+  parts.push(S('rect', { class: 'desk', x: 700, y: 240, width: 140, height: 44, rx: 6 }));
+  parts.push(S('rect', { class: 'monitor', x: 708, y: 246, width: 20, height: 13, rx: 2 }));
+  parts.push(S('rect', { class: 'tray', x: 806, y: 246, width: 26, height: 17, rx: 3 }));
+  const badge = S('g', { id: 'inboxBadge', style: 'display:none' },
+    S('circle', { class: 'badge-dot', cx: 832, cy: 246, r: 9 }), S('text', { class: 'badge-num', id: 'inboxNum', x: 832, y: 250 }));
+  parts.push(badge);
+  parts.push(S('text', { class: 'inbox-text', id: 'inboxText', x: 770, y: 304 }));
+  parts.push(S('text', { class: 'zone-label', id: 'loungeMore', x: 596, y: 346, 'text-anchor': 'end' }));
+  parts.push(S('text', { class: 'zone-label', id: 'officeEmpty', x: 311, y: 208, 'text-anchor': 'middle' }));
+  svg.replaceChildren(...parts);
+
+  office.avatarLayer = S('g', { id: 'avatars' });
+  office.bubbleLayer = S('g', { id: 'bubbles', 'pointer-events': 'none' });
+  office.topLayer = S('g', { id: 'topBubbles', 'pointer-events': 'none' }); // 선택된 에이전트의 전체 풍선(최상단)
+  svg.append(office.avatarLayer, office.bubbleLayer, office.topLayer);
+
+  // 관리자(나) — 고정 아바타
+  const mgr = makeAvatar({ color: '#4a4f57', icon: '🧑‍💼', name: '나 (관리자)', fixed: true });
+  mgr.g.style.transform = `translate(${MANAGER.x}px, ${MANAGER.y}px)`;
+  mgr.g.classList.add('nomove');
+  office.avatarLayer.append(mgr.g);
+  office.built = true;
+}
+
+function makeAvatar({ color, icon, name, fixed = false }) {
+  const tw = Math.max(36, textWidth(name) * 11 / 11 + 14);
+  const inner = S('g', { class: 'inner' },
+    S('rect', { class: 'body', x: -11, y: -34, width: 22, height: 30, rx: 9, fill: color }),
+    Object.assign(S('text', { class: 'chest', x: 0, y: -14 }), { textContent: icon }),
+    S('circle', { class: 'head', cx: 0, cy: -42, r: 10 }),
+    S('circle', { class: 'eye', cx: -3.5, cy: -42, r: 1.4 }), S('circle', { class: 'eye', cx: 3.5, cy: -42, r: 1.4 }));
+  const title = S('title');
+  const g = S('g', { class: 'avatar mover' + (fixed ? ' static' : ''), ...(fixed ? {} : { tabindex: 0, role: 'button' }) },
+    title,
+    S('ellipse', { class: 'shadow', cx: 0, cy: 0, rx: 13, ry: 4 }),
+    S('ellipse', { class: 'ring', cx: 0, cy: -22, rx: 19, ry: 31 }),
+    inner,
+    S('circle', { class: 'alert', cx: 13, cy: -50, r: 8 }),
+    Object.assign(S('text', { class: 'alert-mark', x: 13, y: -46 }), { textContent: '!' }),
+    S('g', { transform: 'translate(0,17)' },
+      S('rect', { class: 'tag-bg', x: -tw / 2, y: -9, width: tw, height: 15, rx: 7 }),
+      Object.assign(S('text', { class: 'tag-text', x: 0, y: 2.5 }), { textContent: name })));
+  return { g, title };
+}
+
+function agentLabelAndBubble(a) {
+  const st = a.status;
+  const icon = STATUS_ICON[st] ?? '•';
+  let text, cls = '';
+  if (st === 'starting') text = `${icon} 시작 중…`;
+  else if (st === 'thinking') text = `${icon} ${a.thought ? a.thought : '생각 중…'}`;
+  else if (st === 'waiting_approval') { text = `${icon} ${(a.current || '승인 대기').replace('승인 대기 — ', '승인 대기: ')}`; cls = 'wait'; }
+  else if (st === 'working' || st === 'researching') text = `${icon} ${a.current || ''}`;
+  else { text = `${icon} ${FINISHED_LABEL[st] ?? st}`; if (st === 'failed') cls = 'bad'; }
+  // 평소에는 겹치지 않도록 아주 짧게, 선택된 에이전트만 전체(text)를 보여 준다
+  const tool = (a.current || '').split(':')[0];
+  const short = st === 'starting' ? `${icon} 시작`
+    : st === 'thinking' ? `${icon} 생각 중`
+    : st === 'working' || st === 'researching' ? `${icon} ${tool}`
+    : st === 'waiting_approval' ? `${icon} 승인 대기`
+    : `${icon} ${FINISHED_LABEL[st] ?? st}`;
+  return { text: truncate(text, 190), short: truncate(short, 74), cls };
+}
+
+function assignSlots(agents) {
+  const active = agents.filter((a) => ACTIVE.has(a.status));
+  const activeIds = new Set(active.map((a) => a.id));
+  const used = new Set();
+  for (const [id, i] of [...office.desk]) { if (!activeIds.has(id)) office.desk.delete(id); else used.add(i); }
+  for (const a of [...active].reverse()) { // 오래된 에이전트부터 빈 책상 배정
+    if (office.desk.has(a.id)) continue;
+    let i = 0; while (used.has(i)) i++;
+    office.desk.set(a.id, i); used.add(i);
+  }
+  const byAge = (list) => [...list].sort((x, y) => x.created_at - y.created_at).map((a) => a.id);
+  const lib = byAge(agents.filter((a) => a.status === 'researching'));
+  const queue = byAge(agents.filter((a) => a.status === 'waiting_approval'));
+  const finished = agents.filter(needsReview).sort((x, y) => y.updated_at - x.updated_at).map((a) => a.id);
+  const pos = new Map();
+  for (const a of agents) {
+    if (a.status === 'researching') pos.set(a.id, LIB[lib.indexOf(a.id) % LIB.length]);
+    else if (a.status === 'waiting_approval') pos.set(a.id, QUEUE[queue.indexOf(a.id) % QUEUE.length]);
+    else if (ACTIVE.has(a.status)) pos.set(a.id, DESKS[(office.desk.get(a.id) ?? 0) % DESKS.length]);
+    else if (needsReview(a)) { const i = finished.indexOf(a.id); pos.set(a.id, i >= 0 && i < LOUNGE.length ? LOUNGE[i] : null); }
+    else pos.set(a.id, null); // 대기 중이거나 마감된 작업은 오피스에 없다
+  }
+  return { pos, hiddenCount: Math.max(0, finished.length - LOUNGE.length) };
+}
+
+function renderOffice() {
+  if (!office.built) buildOffice();
+  const agents = state.agents;
+  const { pos, hiddenCount } = assignSlots(agents);
+  const ids = new Set(agents.map((a) => a.id));
+
+  for (const [id, av] of office.avatars) {
+    if (!ids.has(id)) { av.g.remove(); av.bub.remove(); av.top.remove(); office.avatars.delete(id); }
+  }
+  for (const a of agents) {
+    const look = ROLE_LOOK[a.role] ?? { color: '#5b6470', icon: (state.roles[a.role]?.label ?? '?')[0] };
+    const target = pos.get(a.id);
+    let av = office.avatars.get(a.id);
+    if (!av) {
+      av = makeAvatar({ color: look.color, icon: look.icon, name: truncate(a.name, 80) });
+      av.bub = S('g', { class: 'mover' });
+      av.bubInner = S('g', { class: 'bubble' }, S('rect', { class: 'bubble-bg', height: 22, rx: 8 }), S('text', { class: 'bubble-text', x: 8, y: 15 }));
+      av.bub.append(av.bubInner);
+      av.top = S('g', { class: 'mover' });
+      av.topInner = S('g', { class: 'bubble' }, S('rect', { class: 'bubble-bg', height: 22, rx: 8 }), S('text', { class: 'bubble-text', x: 8, y: 15 }));
+      av.top.append(av.topInner);
+      office.topLayer.append(av.top);
+      av.g.addEventListener('click', () => openDrawer(a.id));
+      av.g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); av.g.dispatchEvent(new Event('click')); } });
+      office.avatarLayer.append(av.g); office.bubbleLayer.append(av.bub);
+      office.avatars.set(a.id, av);
+      // 처음 불러온 화면은 제자리에 두고, 이후 새로 투입된 에이전트는 입구에서 걸어 들어오게 한다
+      const start = office.first && target ? target : ENTRANCE;
+      setPos(av, start, true);
+      void av.g.getBoundingClientRect();
+      av.g.classList.remove('nomove'); av.bub.classList.remove('nomove'); av.top.classList.remove('nomove');
+    }
+    for (const c of [...av.g.classList]) if (c.startsWith('st-')) av.g.classList.remove(c);
+    av.g.classList.add(`st-${a.status}`);
+    av.g.classList.toggle('sel', a.id === drawerId);
+
+    const hidden = !target;
+    av.g.style.display = hidden ? 'none' : '';
+    // 선택된 에이전트는 도착한 뒤에 전체 풍선을 보여 준다 (걷는 동안은 짧은 풍선 — 위치 계산이 목적지 기준이라서)
+    const full = a.id === drawerId && !av.moving;
+    av.bub.style.display = hidden || full ? 'none' : '';
+    av.top.style.display = hidden || !full ? 'none' : '';
+    if (hidden) continue;
+    const { text, short, cls } = agentLabelAndBubble(a);
+    fillBubble(av.bubInner, short, cls, target);
+    fillBubble(av.topInner, text, cls, target);
+    av.title.textContent = `${a.name} · ${state.roles[a.role]?.label ?? a.role} · ${STATUS[a.status] ?? a.status}\n${a.task}`;
+    av.g.setAttribute('aria-label', `${a.name}, ${STATUS[a.status] ?? a.status}`);
+    setPos(av, target, false);
+  }
+  office.first = false;
+
+  const n = state.approvals.length;
+  $('inboxBadge').style.display = n ? '' : 'none';
+  $('inboxNum').textContent = n;
+  $('inboxText').textContent = n ? `결재 ${n}건 대기 중` : '대기 중인 결재 없음';
+  $('inboxText').classList.toggle('hot', n > 0);
+  $('loungeMore').textContent = hiddenCount ? `+${hiddenCount}명 더 있음` : '';
+  $('officeEmpty').textContent = [...pos.values()].some(Boolean) ? '' : '일하는 에이전트가 없습니다';
+}
+
+function fillBubble(g, text, cls, target) {
+  const bw = Math.min(214, textWidth(text) + 16);
+  g.setAttribute('class', `bubble ${cls}`);
+  g.firstChild.setAttribute('width', bw);
+  g.lastChild.textContent = text;
+  const bx = Math.max(6 - target.x, Math.min(-bw / 2, OW - 6 - target.x - bw)); // 평면도 밖으로 나가지 않게
+  g.setAttribute('transform', `translate(${bx},-80)`);
+}
+
+function setPos(av, p, instant) {
+  const t = `translate(${p.x}px, ${p.y}px)`;
+  const changed = !av.pos || av.pos.x !== p.x || av.pos.y !== p.y;
+  av.pos = p;
+  av.g.style.transform = av.bub.style.transform = av.top.style.transform = t;
+  if (instant) for (const e of [av.g, av.bub, av.top]) e.classList.add('nomove');
+  else if (changed) { // 이동 시작: 도착(1.5초 뒤)할 때까지 moving
+    av.moving = true;
+    clearTimeout(av.moveTimer);
+    av.moveTimer = setTimeout(() => { av.moving = false; if (state) renderOffice(); }, 1600);
+  }
+}
+
+async function act(path, okMsg) { try { await api(path, { method: 'POST', body: '{}' }); toast(okMsg); } catch (e) { toast(e.message); } refresh(); }
+async function decide(id, decision, extra = {}) { try { await api(`/api/approvals/${id}`, { method: 'POST', body: JSON.stringify({ decision, ...extra }) }); } catch (e) { toast(e.message); } refresh(); }
+
+$('newForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const tasks = $('multi').checked ? $('task').value.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean) : [$('task').value];
+  const nm = $('name').value.trim();
+  let started = 0, last = null;
+  for (let i = 0; i < tasks.length; i++) {
+    try {
+      last = await api('/api/agents', { method: 'POST', body: JSON.stringify({ role: $('role').value, project: state.projects.length > 1 ? $('project').value : undefined, name: tasks.length > 1 && nm ? `${nm} ${i + 1}` : nm, task: tasks[i] }) });
+      started++;
+    } catch (e) { toast(started ? `${started}개 접수 후 중단: ${e.message}` : e.message); break; }
+  }
+  if (started) {
+    $('task').value = ''; $('name').value = '';
+    toast(started > 1 ? `${started}개 작업을 접수했습니다` : last.status === 'queued' ? `${last.name} — 대기열에 추가됨` : `${last.name} 투입됨`);
+  }
+  refresh();
+});
+
+$('tmpl').addEventListener('change', () => {
+  const t = state.templates[Number($('tmpl').value)];
+  $('tmpl').value = '';
+  if (!t) return;
+  if ($('task').value.trim() && !confirm('입력해 둔 작업 내용을 템플릿으로 바꿀까요?')) return;
+  if (t.role && state.roles[t.role]) { $('role').value = t.role; $('role').onchange?.(); }
+  if (t.project && state.projects.some((p) => p.id === t.project)) $('project').value = t.project;
+  $('task').value = t.task;
+  $('task').focus();
+  $('task').setSelectionRange(t.task.length, t.task.length);
+});
+
+let timer = null;
+function schedule() { clearTimeout(timer); timer = setTimeout(() => refresh().catch((e) => toast(e.message)), 120); }
+function connect() {
+  const es = new EventSource(`/api/stream?token=${TOKEN}`);
+  es.onopen = () => { $('conn').textContent = '● 실시간 연결됨'; schedule(); };
+  es.onmessage = schedule;
+  es.onerror = () => { $('conn').textContent = '○ 연결 끊김 — 재연결 중'; };
+}
+connect();
+</script>
+</body>
+</html>

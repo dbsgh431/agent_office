@@ -1,0 +1,370 @@
+// 에이전트의 도구 호출을 allow / ask(사람 승인) / deny 로 분류하는 정책 엔진.
+//
+// ⚠ 이것은 "안전장치(guardrail)"이지 샌드박스가 아닙니다.
+//   셸 명령 문자열을 정규식/토큰으로 분석하는 방식은 우회될 수 있습니다.
+//   그래서 (1) 알려진 안전한 명령만 allow 하고 (2) 애매하면 ask, (3) 위험하면 deny 하는
+//   보수적인 구조로 만들었고, 근본적인 격리가 필요하면 Docker/별도 OS 계정으로 옮겨야 합니다.
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+const allow = (reason = '') => ({ decision: 'allow', reason });
+const ask = (reason) => ({ decision: 'ask', reason });
+const deny = (reason) => ({ decision: 'deny', reason });
+
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead']);
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const WEB_TOOLS = new Set(['WebFetch', 'WebSearch']);
+const META_TOOLS = new Set([
+  'TodoWrite', 'Task', 'Agent', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'TaskOutput',
+  'ExitPlanMode', 'BashOutput', 'KillShell', 'TaskStop', 'ToolSearch', 'ListAgents', 'ReportFindings',
+]);
+// 참고: EnterWorktree/ExitWorktree(작업 위치 이탈 가능), CronCreate(예약 실행), Skill, Workflow, SendMessage 등은
+// 의도적으로 META 에 넣지 않아 "분류되지 않은 도구"로 승인(ask) 대상이 됩니다.
+
+// 시크릿/자격 증명으로 보이는 경로 (.env.example 같은 샘플은 제외)
+const SECRET_RE = new RegExp(
+  '(^|[\\\\/])(\\.ssh|\\.aws|\\.gnupg|\\.kube|\\.docker|\\.azure)([\\\\/]|$)' +
+  '|(^|[\\\\/])(\\.env(\\.(?!example|sample|template)[^\\\\/]*)?|\\.npmrc|\\.pypirc|\\.git-credentials|\\.netrc' +
+  '|id_rsa[^\\\\/]*|id_ed25519[^\\\\/]*|credentials(\\.json)?|secrets?\\.(json|ya?ml)|[^\\\\/]*\\.(pem|key|pfx|p12))$',
+  'i',
+);
+// 에이전트가 쓰면 안 되는 곳: .git(훅 실행 가능), .claude(자기 설정/훅 변조)
+const PROTECTED_RE = /(^|[\\/])(\.git|\.claude)([\\/]|$)/i;
+const SENSITIVE_ENV_RE = /(\$env:|\benv:|printenv|ANTHROPIC_API_KEY|OFFICE_TOKEN|OFFICE_URL)/i;
+
+// ───────────────────────── 경로 유틸 ─────────────────────────
+
+/** 존재하지 않는 경로도 가장 가까운 존재하는 상위 디렉터리를 realpath 해서 정규화합니다. */
+function realish(p) {
+  let cur = path.resolve(p);
+  const rest = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(cur), ...rest.reverse());
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(p);
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+export function isInside(root, target) {
+  const rel = path.relative(realish(root), realish(target));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+const resolveIn = (worktree, p) => path.resolve(worktree, String(p));
+
+function pathLike(tok) {
+  if (/^(~|[A-Za-z]:[\\/]|\\\\)/.test(tok)) return true;
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(tok)) return true;
+  // '/s', '/b' 처럼 윈도우 스위치로 보이는 짧은 토큰은 경로로 보지 않음
+  if (tok.startsWith('/')) return !(tok.length <= 3 && !tok.slice(1).includes('/'));
+  return false;
+}
+
+function checkFilePath(p, ctx, write) {
+  if (!p) return allow();
+  const abs = resolveIn(ctx.worktree, p);
+  const inWt = isInside(ctx.worktree, abs);
+  const probe = inWt ? path.relative(ctx.worktree, abs) : abs;
+  if (SECRET_RE.test(probe)) return deny('시크릿/자격 증명 파일은 접근할 수 없습니다.');
+  if (!write) return inWt ? allow() : ask('worktree 밖의 경로를 읽으려 합니다.');
+  if (PROTECTED_RE.test(probe)) return deny('.git / .claude 경로에는 쓸 수 없습니다.');
+  if (!inWt) return deny('worktree 밖에는 쓸 수 없습니다.');
+  const wp = ctx.role.writePaths;
+  if (Array.isArray(wp)) {
+    const ok = wp.some((sub) => isInside(path.join(ctx.worktree, sub), abs));
+    if (!ok) return deny(`이 역할은 ${wp.length ? wp.join(', ') : '어떤 경로에도'} 쓸 수 없는 범위입니다.`);
+  }
+  return allow();
+}
+
+// ───────────────────────── Bash ─────────────────────────
+
+const NEVER_VERBS = new Set([
+  'powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'wsl', 'sudo', 'su', 'runas', 'start',
+  'invoke-expression', 'iex', 'eval', 'exec', 'source', 'format', 'diskpart', 'shutdown', 'reboot',
+  'reg', 'regedit', 'schtasks', 'sc', 'net', 'netsh', 'icacls', 'takeown', 'chmod', 'chown',
+  'ssh', 'scp', 'nc', 'ncat', 'telnet', 'ftp', 'env', 'printenv', 'taskkill', 'kill', 'pkill',
+  'docker', 'kubectl', 'mklink', 'ln', 'certutil', 'bitsadmin', 'mshta', 'rundll32', 'wmic',
+]);
+const NETWORK_VERBS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod']);
+const RM_VERBS = new Set(['rm', 'del', 'erase', 'rmdir', 'rd', 'remove-item', 'ri']);
+const READ_VERBS = new Set([
+  'ls', 'dir', 'pwd', 'cd', 'echo', 'cat', 'type', 'head', 'tail', 'wc', 'grep', 'rg', 'findstr',
+  'sort', 'uniq', 'diff', 'which', 'where', 'tree', 'stat', 'file', 'get-content', 'get-childitem',
+  'select-string', 'true', 'false', 'date', 'test', 'basename', 'dirname',
+]);
+const FILE_WRITE_VERBS = new Set(['mkdir', 'md', 'touch', 'cp', 'copy', 'mv', 'move', 'ren', 'rename']);
+const NPM_LIKE = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+
+const GIT_READ = new Set([
+  'status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'shortlog', 'describe', 'grep',
+  'cat-file', 'ls-tree', 'rev-list',
+]);
+const GIT_LOCAL_WRITE = new Set([
+  'add', 'commit', 'checkout', 'switch', 'restore', 'branch', 'stash', 'mv', 'rm', 'tag', 'apply',
+]);
+const GIT_ASK = new Set([
+  'clean', 'config', 'remote', 'fetch', 'pull', 'clone', 'merge', 'rebase', 'cherry-pick', 'revert',
+  'submodule', 'worktree', 'gc', 'filter-branch', 'reflog', 'credential', 'archive', 'bisect',
+]);
+
+const GRADLE_TASKS = new Set([
+  'test', 'build', 'check', 'assemble', 'classes', 'testclasses', 'compilejava', 'compiletestjava',
+  'clean', 'tasks', 'dependencies', 'javadoc', 'spotlesscheck', 'spotlessapply', 'jar', 'bootjar',
+]);
+const MAVEN_PHASES = new Set([
+  'validate', 'compile', 'test', 'package', 'verify', 'clean', 'test-compile', 'dependency:tree',
+]);
+
+function tokenize(seg) {
+  const out = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(seg))) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+function verbOf(tok) {
+  const norm = tok.replace(/\\/g, '/');
+  return path.posix.basename(norm).toLowerCase().replace(/\.(exe|cmd|bat|ps1|com)$/, '');
+}
+
+// 결과: { decision, reason, writes }  (writes: 파일 시스템을 바꿀 수 있는 명령인가 — 읽기 전용 역할 차단용)
+const R = (r, writes) => ({ ...r, writes });
+
+function evalGit(tokens) {
+  let i = 1;
+  while (tokens[i]?.startsWith('-')) {
+    if (/^(-C|-c|--git-dir|--work-tree|--namespace|--exec-path)/.test(tokens[i])) {
+      return R(ask('git 이 다른 저장소/설정을 가리킬 수 있는 옵션을 사용합니다.'), true);
+    }
+    i++;
+  }
+  const sub = tokens[i];
+  const args = tokens.slice(i + 1);
+  if (!sub) return R(allow(), false);
+  if (GIT_READ.has(sub)) return R(allow(), false);
+  if (sub === 'push') {
+    if (args.some((a) => /^(--force.*|-f|--mirror|--delete|-d|--prune)$/.test(a) || a.startsWith('+'))) {
+      return R(deny('force push / 원격 삭제는 허용되지 않습니다.'), true);
+    }
+    return R(ask('원격 저장소로 push 하려 합니다.'), true);
+  }
+  if (sub === 'reset') {
+    return R(args.includes('--hard') ? ask('git reset --hard 는 작업 내용을 지울 수 있습니다.') : allow(), true);
+  }
+  if (GIT_LOCAL_WRITE.has(sub)) return R(allow(), true);
+  if (GIT_ASK.has(sub)) return R(ask(`git ${sub} 는 승인이 필요합니다.`), true);
+  return R(ask(`알 수 없는 git 하위 명령: ${sub}`), true);
+}
+
+function evalNpmLike(verb, tokens) {
+  const args = tokens.slice(1);
+  const pos = args.filter((a) => !a.startsWith('-'));
+  const sub = pos[0];
+  if (!sub) {
+    // `yarn` 단독 = install, `npm` 단독 = 도움말
+    return verb === 'yarn' ? R(allow(), true) : R(allow(), false);
+  }
+  if (['publish', 'login', 'logout', 'adduser', 'token', 'owner', 'access', 'unpublish', 'deprecate', 'team', 'org'].includes(sub)) {
+    return R(deny(`${verb} ${sub} 는 허용되지 않습니다.`), true);
+  }
+  if (['run', 'run-script', 'rum', 'urn'].includes(sub)) {
+    const script = pos[1] ?? '';
+    if (/^(dev|start|serve|watch|preview|deploy|publish|release|prod)/i.test(script)) {
+      return R(ask(`장시간 실행/배포성 스크립트(${script})입니다.`), true);
+    }
+    return R(allow(), true);
+  }
+  if (['test', 't', 'tst', 'ci', 'clean-install'].includes(sub)) return R(allow(), true);
+  if (['install', 'i'].includes(sub)) {
+    return pos.length > 1 ? R(ask(`의존성 추가: ${pos.slice(1).join(' ')}`), true) : R(allow(), true);
+  }
+  if (['ls', 'list', 'outdated', 'why', 'explain'].includes(sub)) return R(allow(), false);
+  if (sub === 'audit') return R(pos[1] === 'fix' ? ask('npm audit fix 는 의존성을 바꿉니다.') : allow(), pos[1] === 'fix');
+  return R(ask(`${verb} ${sub} 는 승인이 필요합니다.`), true);
+}
+
+function evalGradleMaven(verb, tokens) {
+  const isGradle = verb === 'gradlew' || verb === 'gradle';
+  const flagAsk = isGradle
+    ? new Set(['-I', '--init-script', '-c', '--settings-file', '-g', '--gradle-user-home', '-b', '--build-file', '-p', '--project-dir'])
+    : new Set(['-f', '--file', '-s', '--settings', '-gs', '--global-settings']);
+  const tasks = [];
+  const args = tokens.slice(1);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (flagAsk.has(a)) return R(ask(`${verb} 의 ${a} 옵션은 승인이 필요합니다.`), true);
+    if (a === '-x' || a === '--exclude-task') { i++; continue; }
+    if (a.startsWith('-')) continue;
+    tasks.push(a);
+  }
+  const allowed = isGradle ? GRADLE_TASKS : MAVEN_PHASES;
+  for (const t of tasks) {
+    const name = (isGradle ? t.replace(/^.*:/, '') : t).toLowerCase();
+    if (!allowed.has(name)) return R(ask(`${verb} ${t} 는 승인이 필요합니다.`), true);
+  }
+  return R(allow(), tasks.length > 0);
+}
+
+function evalSegment(tokens, ctx) {
+  const head = tokens[0];
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) return R(ask('환경변수를 지정하는 명령입니다.'), true);
+  const hasSep = /[\\/]/.test(head);
+  if (hasSep && !/^\.[\\/]/.test(head)) return R(ask('경로를 직접 지정한 실행 파일입니다.'), true);
+  const verb = verbOf(head);
+
+  if (NEVER_VERBS.has(verb)) return R(deny(`허용되지 않는 명령입니다: ${verb}`), true);
+  if (NETWORK_VERBS.has(verb)) return R(ask('네트워크 다운로드/전송 명령입니다.'), true);
+
+  if (RM_VERBS.has(verb)) {
+    const risky = tokens.slice(1).some((t) => /^(-[a-zA-Z]*[rRfF][a-zA-Z]*|--recursive|--force|\/[sSqQ]|-recurse|-force)$/i.test(t));
+    return R(risky ? deny('재귀/강제 삭제는 허용되지 않습니다.') : ask('파일 삭제는 승인이 필요합니다.'), true);
+  }
+  if (verb === 'git') return evalGit(tokens);
+  if (NPM_LIKE.has(verb)) return evalNpmLike(verb, tokens);
+  if (['npx', 'pnpx', 'bunx'].includes(verb)) return R(ask('npx 는 패키지를 내려받아 실행합니다.'), true);
+  if (['gradlew', 'gradle', 'mvnw', 'mvn'].includes(verb)) return evalGradleMaven(verb, tokens);
+  if (['node', 'python', 'python3', 'py', 'java', 'deno'].includes(verb)) return R(ask('임의 스크립트/프로그램 실행입니다.'), true);
+
+  if (verb === 'find') {
+    const bad = tokens.some((t) => ['-delete', '-exec', '-execdir', '-ok', '-fprint', '-fprintf'].includes(t));
+    return R(bad ? ask('find 가 삭제/실행 옵션을 사용합니다.') : allow(), false);
+  }
+  if (verb === 'sed') {
+    const inplace = tokens.some((t) => /^(-i|--in-place)/.test(t));
+    return R(allow(), inplace);
+  }
+  if (READ_VERBS.has(verb)) return R(allow(), false);
+  if (FILE_WRITE_VERBS.has(verb)) return R(allow(), true);
+  return R(ask(`분류되지 않은 명령입니다: ${verb}`), true);
+}
+
+/** 토큰 중 경로처럼 보이는 것을 검사합니다. 쓰기 명령이면 worktree 밖은 deny, 아니면 ask. */
+function checkTokenPaths(tokens, ctx, writes) {
+  const out = [];
+  for (let tok of tokens.slice(1)) {
+    if (/\$[A-Za-z_{(]|%[A-Za-z_]+%/.test(tok)) {
+      out.push(ask('변수 확장이 포함되어 경로를 확인할 수 없습니다.'));
+      continue;
+    }
+    if (tok.startsWith('-')) {
+      const eq = tok.indexOf('=');
+      if (eq === -1) continue;
+      tok = tok.slice(eq + 1);
+    }
+    if (SECRET_RE.test(tok)) {
+      out.push(deny('시크릿/자격 증명 파일은 접근할 수 없습니다.'));
+      continue;
+    }
+    // 상대경로(.claude/x)로 보호 디렉터리를 건드리는 쓰기도 막아야 하므로 pathLike 검사보다 먼저 확인
+    if (writes && PROTECTED_RE.test(tok)) {
+      out.push(deny('.git / .claude 경로에는 쓸 수 없습니다.'));
+      continue;
+    }
+    if (!pathLike(tok)) continue;
+    const abs = resolveIn(ctx.worktree, tok.replace(/^~/, '/__home__'));
+    if (tok.startsWith('~') || !isInside(ctx.worktree, abs)) {
+      out.push(writes ? deny('worktree 밖의 경로를 건드리는 쓰기 명령입니다.') : ask('worktree 밖의 경로를 사용합니다.'));
+    } else if (writes && PROTECTED_RE.test(path.relative(ctx.worktree, abs))) {
+      out.push(deny('.git / .claude 경로에는 쓸 수 없습니다.'));
+    }
+  }
+  return out;
+}
+
+function splitRedirects(tokens) {
+  const rest = [];
+  const targets = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    let m;
+    if ((m = /^\d*>>?$/.exec(t))) { if (tokens[i + 1]) targets.push(tokens[++i]); continue; }
+    if ((m = /^\d*>>?(.+)$/.exec(t))) { targets.push(m[1]); continue; }
+    if (/^<+$/.test(t)) { i++; continue; }
+    rest.push(t);
+  }
+  return { rest, targets };
+}
+
+const RANK = { allow: 0, ask: 1, deny: 2 };
+function worst(results) {
+  let top = allow();
+  for (const r of results) if (RANK[r.decision] > RANK[top.decision] || (RANK[r.decision] === RANK[top.decision] && !top.reason && r.reason)) top = r;
+  return top;
+}
+
+function decideBash(command, ctx) {
+  if (typeof command !== 'string' || !command.trim()) return deny('빈 명령입니다.');
+  const mode = ctx.role.bash || 'full';
+  if (mode === 'none') return deny('이 역할은 셸 명령을 사용할 수 없습니다.');
+  if (SENSITIVE_ENV_RE.test(command)) return deny('환경변수/자격 증명을 읽는 명령은 허용되지 않습니다.');
+
+  const results = [];
+  if (/\$\(|`|<\(|>\(/.test(command)) results.push(ask('명령 치환이 포함되어 자동 분석할 수 없습니다.'));
+
+  const cleaned = command.replace(/\d*>&\d+/g, ' ');
+  const segments = cleaned.split(/\r?\n|&&|\|\||[;|&]/).map((s) => s.trim()).filter(Boolean);
+  if (!segments.length) return deny('빈 명령입니다.');
+
+  for (const seg of segments) {
+    const { rest, targets } = splitRedirects(tokenize(seg));
+    if (!rest.length) continue;
+    const r = evalSegment(rest, ctx);
+    results.push(r);
+    if (r.decision !== 'deny') results.push(...checkTokenPaths(rest, ctx, r.writes));
+    for (const t of targets) {
+      if (/^(\/dev\/null|nul)$/i.test(t)) continue;
+      const w = checkFilePath(t, ctx, true);
+      results.push(w);
+      if (w.decision === 'allow' && mode === 'readonly') results.push(deny('읽기 전용 역할은 리다이렉트로 파일을 쓸 수 없습니다.'));
+    }
+    if (mode === 'readonly' && r.writes && r.decision !== 'deny') {
+      results.push(deny('이 역할은 읽기 전용 명령만 사용할 수 있습니다.'));
+    }
+  }
+  return worst(results);
+}
+
+// ───────────────────────── 공개 API ─────────────────────────
+
+/**
+ * @param {string} tool   도구 이름 (Bash, Read, Edit, ...)
+ * @param {object} input  도구 입력
+ * @param {{worktree:string, role?:object}} ctx
+ * @returns {{decision:'allow'|'ask'|'deny', reason:string}}
+ */
+export function decide(tool, input, ctx) {
+  input = input && typeof input === 'object' ? input : {};
+  if (!ctx?.worktree) return deny('worktree 정보가 없어 판단할 수 없습니다.');
+  ctx = { worktree: ctx.worktree, role: ctx.role || {} };
+
+  if (tool === 'Bash') return decideBash(input.command, ctx);
+
+  if (WRITE_TOOLS.has(tool)) {
+    return checkFilePath(input.file_path ?? input.notebook_path ?? input.path, ctx, true);
+  }
+  if (READ_TOOLS.has(tool)) {
+    const candidates = [input.file_path, input.path, input.notebook_path];
+    if (tool === 'Glob' && typeof input.pattern === 'string' && path.isAbsolute(input.pattern)) candidates.push(input.pattern);
+    return worst(candidates.filter(Boolean).map((p) => checkFilePath(p, ctx, false)));
+  }
+  if (WEB_TOOLS.has(tool) || META_TOOLS.has(tool)) return allow();
+  if (typeof tool === 'string' && tool.startsWith('mcp__')) return ask(`MCP 도구 호출: ${tool}`);
+  return ask(`분류되지 않은 도구: ${tool}`);
+}
+
+/** UI/로그용 한 줄 요약 */
+export function summarize(tool, input) {
+  input = input && typeof input === 'object' ? input : {};
+  const s = tool === 'Bash'
+    ? input.command
+    : input.file_path ?? input.notebook_path ?? input.path ?? input.url ?? input.query ?? input.pattern ?? JSON.stringify(input);
+  return `${tool}: ${String(s ?? '').replace(/\s+/g, ' ').slice(0, 300)}`;
+}

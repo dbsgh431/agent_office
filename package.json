@@ -1,0 +1,12 @@
+{
+  "name": "agent-office",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "로컬 에이전트 오피스 — Claude Code 세션을 관제하고 위험 행동을 승인하는 로컬 서버",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}
