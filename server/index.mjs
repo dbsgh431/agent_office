@@ -306,6 +306,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!config.projects.length) console.log('  작업 저장소  →  (설정 안 됨: OFFICE_REPO 환경변수 또는 office.config.json 을 설정하세요)');
   for (const p of config.projects) console.log(`  작업 저장소  →  [${p.id}] ${p.repos.map((r) => (r.dir ? `${r.dir}=${r.repo}` : r.repo)).join('  +  ')}${p.setup.length ? `  (준비 명령 ${p.setup.length}개)` : ''}`);
   console.log(`  데이터 폴더  →  ${config.dataDir}\n`);
+  // 저장소 경로 점검: 잘못된 경로는 작업을 시작할 때가 아니라 지금 알려 줍니다.
+  for (const p of config.projects) for (const r of p.repos) {
+    const label = `[${p.id}]${r.dir ? ` ${r.dir}` : ''}`;
+    if (!fs.existsSync(r.repo)) console.log(`  ⚠ 경고 ${label}: 저장소 폴더가 없습니다 → ${r.repo}\n     office.config.json 의 "repo" 경로를 실제 폴더로 고치세요.`);
+    else if (!fs.existsSync(path.join(r.repo, '.git'))) console.log(`  ⚠ 경고 ${label}: git 저장소가 아닙니다(.git 없음) → ${r.repo}`);
+    else for (const c of r.copy) if (!fs.existsSync(path.join(r.repo, c))) console.log(`  ⚠ 경고 ${label}: 복사할 파일이 없습니다 → ${c}  (없으면 작업 시작이 실패합니다. 필요 없으면 "copy" 에서 빼세요)`);
+  }
+  console.log('');
   const bye = async () => { await app.close(); process.exit(0); };
   process.on('SIGINT', bye);
   process.on('SIGTERM', bye);
