@@ -241,12 +241,117 @@ function evalSegment(tokens, ctx) {
     return R(bad ? ask('find 가 삭제/실행 옵션을 사용합니다.') : allow(), false);
   }
   if (verb === 'sed') {
-    const inplace = tokens.some((t) => /^(-i|--in-place)/.test(t));
-    return R(allow(), inplace);
+    const inplace = tokens.some((t) => /^(-i|--in-place)/.test(t) || /^-[a-zA-Z]*i/.test(t) && !t.startsWith('--'));
+    const why = sedUnsafe(tokens);
+    // 위험한 스크립트는 파일을 쓸 수 있는 명령으로 본다 (읽기 전용 역할이면 deny)
+    return why ? R(ask(why), true) : R(allow(), inplace);
   }
   if (READ_VERBS.has(verb)) return R(allow(), false);
   if (FILE_WRITE_VERBS.has(verb)) return R(allow(), true);
   return R(ask(`분류되지 않은 명령입니다: ${verb}`), true);
+}
+
+// ───────────────────────── sed ─────────────────────────
+// sed 스크립트는 셸 실행(e, s///e), 임의 경로 쓰기(w, W, s///w), 임의 경로 읽기(r, R)를 할 수 있다.
+// 그래서 스크립트를 해석해 아래의 안전한 명령으로만 이루어졌을 때만 허용하고, 나머지(해석 못 한 것 포함)는 사람 승인.
+const SED_SIMPLE_CMDS = new Set(['p', 'P', 'd', 'D', 'n', 'N', 'g', 'G', 'h', 'H', 'x', 'l', '=', 'z', 'q', 'Q', 'F']);
+const SED_SHORT_FLAGS = new Set(['n', 'E', 'r', 's', 'u', 'z']);
+const SED_LONG_OPTS = /^--(quiet|silent|regexp-extended|separate|unbuffered|null-data|posix|debug|in-place(=.*)?|line-length=\d+)$/;
+
+/** 문제가 없으면 null, 있으면 사람 승인 사유 */
+function sedUnsafe(tokens) {
+  if (tokens.includes('--sandbox')) return null; // GNU sed 가 e/w/r 을 스스로 거부한다
+  // GNU sed 는 옵션이 파일 뒤에 와도 받아들인다(`sed 's/a/b/' f -e '1e …'` 이면 앞의 것은 파일이 된다).
+  // 그래서 끝까지 훑어 -e 가 하나라도 있으면 -e 들이 스크립트, 없으면 첫 번째 일반 인자가 스크립트다.
+  const scripts = [], operands = [];
+  let sawScriptOpt = false;
+  for (let i = 1; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t === '--') { operands.push(...tokens.slice(i + 1)); break; }
+    if (t.startsWith('--')) {
+      if (/^--(expression)=/.test(t)) { // --expression='…' 는 토큰에 따옴표가 남아 있다
+        scripts.push(t.slice(t.indexOf('=') + 1).replace(/^'([^']*)'$|^"([^"]*)"$/, (_, a, b) => a ?? b)); sawScriptOpt = true; continue;
+      }
+      if (t === '--expression') { if (tokens[i + 1] == null) return 'sed 스크립트가 없습니다.'; scripts.push(tokens[++i]); sawScriptOpt = true; continue; }
+      if (/^--file(=|$)/.test(t)) return 'sed 가 스크립트 파일(-f)을 읽습니다. 내용을 확인할 수 없습니다.';
+      if (SED_LONG_OPTS.test(t)) continue;
+      return `알 수 없는 sed 옵션입니다: ${t}`;
+    }
+    if (t.startsWith('-') && t.length > 1) {
+      for (let k = 1; k < t.length; k++) {
+        const f = t[k];
+        if (f === 'e') { const rest = t.slice(k + 1); if (rest) scripts.push(rest); else { if (tokens[i + 1] == null) return 'sed 스크립트가 없습니다.'; scripts.push(tokens[++i]); } sawScriptOpt = true; break; }
+        if (f === 'f') return 'sed 가 스크립트 파일(-f)을 읽습니다. 내용을 확인할 수 없습니다.';
+        if (f === 'i') break; // -i[접미사]
+        if (f === 'l') { if (!t.slice(k + 1) && /^\d+$/.test(tokens[i + 1] ?? '')) i++; break; }
+        if (!SED_SHORT_FLAGS.has(f)) return `알 수 없는 sed 옵션입니다: -${f}`;
+      }
+      continue;
+    }
+    operands.push(t);
+  }
+  if (!sawScriptOpt) { if (!operands.length) return 'sed 스크립트가 없습니다.'; scripts.push(operands[0]); }
+  for (const s of scripts) { const why = sedScriptUnsafe(s); if (why) return why; }
+  return null;
+}
+
+function sedScriptUnsafe(s) {
+  let i = 0, depth = 0;
+  const bad = (what) => `sed 스크립트에 ${what}이(가) 있어 자동 허용할 수 없습니다.`;
+  const unknown = () => 'sed 스크립트를 해석할 수 없어 자동 허용할 수 없습니다.';
+  // 구분자 d 로 끝나는 부분을 읽는다 (\ 다음 글자는 건너뜀). 끝나지 않으면 false
+  const until = (d) => { while (i < s.length) { const c = s[i++]; if (c === '\\') { i++; continue; } if (c === d) return true; if (c === '\n' && d !== '\n') return false; } return false; };
+  const addr = () => {
+    if (/[0-9]/.test(s[i] ?? '')) { while (/[0-9~]/.test(s[i] ?? '')) i++; return true; }
+    if (s[i] === '$') { i++; return true; }
+    if (s[i] === '/' || s[i] === '\\') {
+      let d = '/';
+      if (s[i] === '\\') { d = s[i + 1]; if (!d || d === '\n' || d === '\\') return false; i++; }
+      i++;
+      if (!until(d)) return false;
+      while (s[i] === 'I' || s[i] === 'M') i++;
+      return true;
+    }
+    return true; // 주소 없음
+  };
+  while (i < s.length) {
+    while (/[\s;]/.test(s[i] ?? '')) i++;
+    if (i >= s.length) break;
+    if (s[i] === '#') { while (i < s.length && s[i] !== '\n') i++; continue; }
+    if (s[i] === '}') { if (--depth < 0) return unknown(); i++; continue; }
+    if (!addr()) return unknown();
+    if (s[i] === ',') { i++; if (s[i] === '+' || s[i] === '~') { i++; while (/[0-9]/.test(s[i] ?? '')) i++; } else if (!addr()) return unknown(); }
+    while (s[i] === ' ' || s[i] === '\t') i++;
+    if (s[i] === '!') { i++; while (s[i] === ' ' || s[i] === '\t') i++; }
+    const c = s[i++];
+    if (c === undefined) return unknown();
+    if (c === '{') { depth++; continue; }
+    if (c === 's' || c === 'y') {
+      const d = s[i++];
+      if (!d || d === '\n' || d === '\\') return unknown();
+      if (!until(d) || !until(d)) return unknown();
+      if (c === 's') {
+        while (i < s.length && /[gpiImM0-9]/.test(s[i])) i++;
+        if (s[i] === 'e') return bad('셸 실행(s///e)');
+        if (s[i] === 'w' || s[i] === 'W') return bad('파일 쓰기(s///w)');
+      }
+    } else if (SED_SIMPLE_CMDS.has(c)) {
+      if (c === 'q' || c === 'Q' || c === 'l') { while (s[i] === ' ') i++; while (/[0-9]/.test(s[i] ?? '')) i++; }
+    } else if (c === 'a' || c === 'i' || c === 'c') {
+      // 덧붙일 글자: 줄 끝까지(\ + 줄바꿈이면 다음 줄로 이어짐). 글자일 뿐이라 안전
+      while (i < s.length && s[i] !== '\n') { if (s[i] === '\\') i++; i++; }
+      continue;
+    } else if (c === ':' || c === 'b' || c === 't' || c === 'T') {
+      while (i < s.length && s[i] !== ';' && s[i] !== '\n' && s[i] !== '}') i++; // 라벨
+      continue;
+    } else if (c === 'e') return bad('셸 실행(e)');
+    else if (c === 'w' || c === 'W') return bad('파일 쓰기(w)');
+    else if (c === 'r' || c === 'R') return bad('파일 읽기(r)');
+    else return unknown();
+    while (s[i] === ' ' || s[i] === '\t') i++;
+    if (i < s.length && s[i] !== ';' && s[i] !== '\n' && s[i] !== '}' && s[i] !== '#') return unknown();
+  }
+  return depth === 0 ? null : unknown();
 }
 
 /** 토큰 중 경로처럼 보이는 것을 검사합니다. 쓰기 명령이면 worktree 밖은 deny, 아니면 ask. */
