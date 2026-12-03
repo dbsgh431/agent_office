@@ -62,7 +62,7 @@
 
 ### 풀스택 작업 (백엔드 + 프론트를 한 작업으로)
 
-`office.config.example.json` 을 `office.config.json` 으로 복사해서 고치세요(서버 폴더에 두거나 `OFFICE_CONFIG` 환경변수로 경로 지정). 이 파일이 있으면 `OFFICE_REPO` 는 쓰지 않습니다. 예시 파일에는 `fullstack`(백엔드+프론트), `backend`(백엔드만), `frontend`(프론트만) 세 프로젝트가 들어 있고, 새 작업 폼에서 고릅니다.
+`office.config.example.json` 을 `office.config.json` 으로 복사해서 고치세요(서버 폴더에 두거나 `OFFICE_CONFIG` 환경변수로 경로 지정). 이 파일이 있으면 `OFFICE_REPO` 는 쓰지 않습니다. 예시 파일에는 `fullstack`(백엔드+프론트) 프로젝트 하나만 들어 있습니다. 프로젝트가 하나면 새 작업 폼에 프로젝트 선택이 나오지 않고 모든 작업이 풀스택으로 돌아갑니다.
 
 **풀스택 프로젝트는 `repos` 로 저장소를 나열합니다.**
 
