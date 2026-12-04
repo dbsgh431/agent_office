@@ -92,12 +92,12 @@ const NEVER_VERBS = new Set([
   'ssh', 'scp', 'nc', 'ncat', 'telnet', 'ftp', 'env', 'printenv', 'taskkill', 'kill', 'pkill',
   'docker', 'kubectl', 'mklink', 'ln', 'certutil', 'bitsadmin', 'mshta', 'rundll32', 'wmic',
 ]);
-const NETWORK_VERBS = new Set(['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod']);
+const NETWORK_VERBS = new Set(['wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod']);
 const RM_VERBS = new Set(['rm', 'del', 'erase', 'rmdir', 'rd', 'remove-item', 'ri']);
 const READ_VERBS = new Set([
   'ls', 'dir', 'pwd', 'cd', 'echo', 'cat', 'type', 'head', 'tail', 'wc', 'grep', 'rg', 'findstr',
   'sort', 'uniq', 'diff', 'which', 'where', 'tree', 'stat', 'file', 'get-content', 'get-childitem',
-  'select-string', 'true', 'false', 'date', 'test', 'basename', 'dirname', 'printf',
+  'select-string', 'true', 'false', 'date', 'test', 'basename', 'dirname', 'printf', 'sleep', 'jq',
 ]);
 const FILE_WRITE_VERBS = new Set(['mkdir', 'md', 'touch', 'cp', 'copy', 'mv', 'move', 'ren', 'rename']);
 const NPM_LIKE = new Set(['npm', 'pnpm', 'yarn', 'bun']);
@@ -167,7 +167,7 @@ function evalGit(tokens, ctx) {
   return R(ask(`알 수 없는 git 하위 명령: ${sub}`), true);
 }
 
-function evalNpmLike(verb, tokens) {
+function evalNpmLike(verb, tokens, ctx) {
   const args = tokens.slice(1);
   const pos = args.filter((a) => !a.startsWith('-'));
   const sub = pos[0];
@@ -190,6 +190,8 @@ function evalNpmLike(verb, tokens) {
     return pos.length > 1 ? R(ask(`의존성 추가: ${pos.slice(1).join(' ')}`), true) : R(allow(), true);
   }
   if (['ls', 'list', 'outdated', 'why', 'explain'].includes(sub)) return R(allow(), false);
+  if (sub === 'exec' || sub === 'x') return evalNpx(['npx', ...args.slice(args.indexOf(sub) + 1).filter((a) => a !== '--')], ctx);
+  if (verb === 'yarn' && LOCAL_TOOLS[sub]) return evalTool(sub, args.slice(args.indexOf(sub) + 1)); // yarn vitest run
   if (sub === 'audit') return R(pos[1] === 'fix' ? ask('npm audit fix 는 의존성을 바꿉니다.') : allow(), pos[1] === 'fix');
   return R(ask(`${verb} ${sub} 는 승인이 필요합니다.`), true);
 }
@@ -216,6 +218,149 @@ function evalGradleMaven(verb, tokens) {
   return R(allow(), tasks.length > 0);
 }
 
+// ───────────────────────── 작업 폴더 안의 코드 실행 ─────────────────────────
+// npm run <script> 는 이미 허용한다(에이전트가 package.json 을 고칠 수 있으니, 작업 폴더의 코드를 실행하는 것은 이미 믿는 범위).
+// 그래서 같은 수준인 "작업 폴더 안의 파일 실행·테스트 실행·로컬에 설치된 도구"는 묻지 않는다.
+// 계속 묻는 것: 인라인 코드(-e, -c — 명령만 보고 판단할 수 없음), 내려받기(로컬에 없는 npx 패키지), 의존성 추가,
+// 배포·외부 서비스 도구, 끝나지 않는 개발 서버·감시 모드, 외부 네트워크.
+
+const watchy = (args) => args.some((a) => /^(--watch(all)?|-w|--ui|watch|dev|serve|preview|start)$/i.test(a));
+
+/** node: 버전·문법 검사·테스트 실행·작업 폴더 안 스크립트는 허용. 인라인 코드·REPL·디버거·모듈 주입은 승인 */
+function evalNode(tokens) {
+  const args = tokens.slice(1);
+  if (!args.length) return R(ask('node REPL(또는 표준 입력으로 받은 코드) 실행입니다.'), true);
+  for (const a of args) {
+    if (/^(-e|--eval|-p|--print)(=|$)/.test(a) || /^-[a-zA-Z]*[ep]/.test(a) && !a.startsWith('--')) return R(ask('node 인라인 코드(-e/-p)는 내용을 확인해야 합니다.'), true);
+    if (/^-[a-zA-Z]*[ri]/.test(a) && !a.startsWith('--')) return R(ask(`node ${a} 옵션(모듈 주입·대화형)은 승인이 필요합니다.`), true);
+    if (/^(-i|--interactive)$/.test(a)) return R(ask('node 대화형 실행입니다.'), true);
+    if (/^(-r|--require|--import|--loader|--experimental-loader|--inspect.*|--debug.*)(=|$)/.test(a)) return R(ask(`node ${a} 옵션은 승인이 필요합니다.`), true);
+    if (a === '-' ) return R(ask('표준 입력으로 받은 코드 실행입니다.'), true);
+    if (a === '--watch' || a.startsWith('--watch')) return R(ask('node --watch 는 끝나지 않습니다.'), true);
+  }
+  if (args.every((a) => /^(-v|--version|-h|--help)$/.test(a))) return R(allow(), false);
+  // --test [경로...], --check 파일, 일반 스크립트 — 경로가 작업 폴더 밖이면 checkTokenPaths 가 따로 묻는다
+  return R(allow(), true);
+}
+
+const PY_MODULES = new Set(['pytest', 'unittest', 'py_compile', 'compileall', 'mypy', 'ruff', 'black', 'flake8', 'pylint', 'doctest', 'isort']);
+function evalPython(tokens) {
+  const args = tokens.slice(1);
+  if (!args.length) return R(ask('python REPL 실행입니다.'), true);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (/^-[a-zA-Z]*c/.test(a) && !a.startsWith('--')) return R(ask('python 인라인 코드(-c)는 내용을 확인해야 합니다.'), true);
+    if (/^-[a-zA-Z]+m/.test(a) && !a.startsWith('--')) return R(ask(`python ${a} 는 승인이 필요합니다.`), true); // -Im pytest 처럼 묶인 -m
+    if (a === '-') return R(ask('표준 입력으로 받은 코드 실행입니다.'), true);
+    if (a === '-m') {
+      const mod = args[i + 1] ?? '';
+      if (mod === 'pip') return evalPip(['pip', ...args.slice(i + 2)]);
+      if (PY_MODULES.has(mod)) return R(allow(), true);
+      return R(ask(`python -m ${mod} 는 승인이 필요합니다.`), true);
+    }
+    if (/^(-V|--version|-h|--help)$/.test(a)) return R(allow(), false);
+    if (a.startsWith('-')) { if (a === '-X' || a === '-W') i++; continue; }
+    return R(allow(), true); // 스크립트 파일 (작업 폴더 밖이면 경로 검사가 묻는다)
+  }
+  return R(ask('python 실행 대상을 확인할 수 없습니다.'), true);
+}
+
+function evalPip(tokens) {
+  const sub = tokens.slice(1).find((a) => !a.startsWith('-')) ?? '';
+  if (['list', 'show', 'freeze', 'check', '--version'].includes(sub) || tokens.includes('--version')) return R(allow(), false);
+  if (sub === 'install' || sub === 'uninstall') return R(ask(`의존성 변경: pip ${tokens.slice(1).join(' ')}`), true);
+  return R(ask(`pip ${sub} 는 승인이 필요합니다.`), true);
+}
+
+// 빌드 도구: 테스트·빌드·검사는 허용, 의존성 추가·배포는 승인/차단
+const BUILD_CLIS = {
+  go: { allow: new Set(['test', 'vet', 'build', 'fmt', 'version', 'list', 'run', 'doc']), deny: new Set() },
+  cargo: { allow: new Set(['test', 'build', 'check', 'clippy', 'fmt', 'run', 'bench', 'doc', 'tree', 'metadata']), deny: new Set(['publish', 'login', 'yank', 'owner']) },
+  dotnet: { allow: new Set(['build', 'test', 'run', 'format', 'restore', 'clean', '--version', '--info']), deny: new Set(['nuget']) },
+  make: { allow: new Set(['test', 'tests', 'check', 'build', 'lint', 'fmt', 'format', 'typecheck', 'clean', 'all']), deny: new Set(['deploy', 'release', 'publish']) },
+};
+function evalBuildCli(verb, tokens) {
+  const { allow: ok, deny: no } = BUILD_CLIS[verb];
+  const args = tokens.slice(1);
+  if (verb === 'make' && args.some((a) => a === '-f' || a.startsWith('--file') || a.startsWith('--makefile') || a.includes('='))) return R(ask('make -f / 변수 덮어쓰기(X=...)는 승인이 필요합니다.'), true);
+  // 다른 프로그램을 끼워 실행시키는 옵션, 원격 패키지 실행
+  if (verb === 'go' && args.some((a) => /^-(exec|toolexec|overlay)(=|$)/.test(a) || /@|^[a-z0-9-]+\.[a-z]{2,}\//i.test(a))) return R(ask('go 의 -exec/-toolexec 나 원격 패키지 실행은 승인이 필요합니다.'), true);
+  if (verb === 'cargo' && args.some((a) => /^--config(=|$)|^-Z/.test(a))) return R(ask('cargo --config / -Z 는 승인이 필요합니다.'), true);
+  const subs = verb === 'make' ? args.filter((a) => !a.startsWith('-') && !a.includes('=')) : [args.find((a) => !a.startsWith('-') || a === '--version' || a === '--info')].filter(Boolean);
+  if (verb === 'make' && args.some((a, i) => args[i - 1] === '-C')) subs.splice(0, 1); // make -C dir target
+  if (!subs.length) return R(ask(`${verb} 의 기본 동작은 승인이 필요합니다. 대상(test, build 등)을 지정하세요.`), true);
+  for (const sub of subs) {
+    if (no.has(sub)) return R(deny(`${verb} ${sub} 는 허용되지 않습니다.`), true);
+    if (!ok.has(sub)) return R(ask(`${verb} ${sub} 는 승인이 필요합니다.`), true);
+  }
+  return R(allow(), true);
+}
+
+// 프로젝트에 설치해 두고 쓰는 개발 도구. 값: 하위 명령을 보고 묻는 이유(없으면 허용)를 돌려주는 함수
+const sub0 = (args) => args.find((a) => !a.startsWith('-')) ?? '';
+const onlySubs = (...ok) => (args) => (ok.includes(sub0(args)) ? null : `${sub0(args) || '(기본 동작)'} 은(는) 승인이 필요합니다 (허용: ${ok.join(', ')}).`);
+const noWatch = (args) => (watchy(args) ? '감시 모드·개발 서버는 끝나지 않습니다.' : null);
+const LOCAL_TOOLS = {
+  tsc: noWatch, 'vue-tsc': noWatch, vitest: noWatch, jest: noWatch, mocha: noWatch, ava: noWatch,
+  eslint: () => null, prettier: () => null, stylelint: () => null, oxlint: () => null, knip: () => null, 'svelte-check': noWatch,
+  biome: onlySubs('check', 'lint', 'format', 'ci'),
+  playwright: onlySubs('test'), cypress: onlySubs('run'),
+  vite: onlySubs('build'), next: onlySubs('build', 'lint'), nuxt: onlySubs('build', 'typecheck', 'prepare', 'generate'),
+  nuxi: onlySubs('build', 'typecheck', 'prepare', 'generate'), astro: onlySubs('check', 'build'),
+  tsx: (args) => (args[0] === 'watch' || watchy(args) ? '감시 모드는 끝나지 않습니다.' : !args.some((a) => !a.startsWith('-')) ? 'tsx REPL 실행입니다.' : args.some((a) => /^(-e|--eval|-p|--print)$/.test(a)) ? '인라인 코드는 내용을 확인해야 합니다.' : null),
+  pytest: () => null, mypy: () => null, ruff: (args) => (['check', 'format', ''].includes(sub0(args)) ? null : `ruff ${sub0(args)} 는 승인이 필요합니다.`), black: () => null, flake8: () => null, pylint: () => null,
+};
+function evalTool(name, args) {
+  const why = LOCAL_TOOLS[name](args);
+  return why ? R(ask(`${name}: ${why}`), true) : R(allow(), true);
+}
+
+/** 작업 폴더(또는 바로 아래 하위 폴더 — 풀스택)의 node_modules/.bin 에 설치돼 있는지 */
+function localBin(ctx, name) {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(name)) return false;
+  let dirs = [ctx.worktree];
+  try { dirs = dirs.concat(fs.readdirSync(ctx.worktree, { withFileTypes: true }).filter((d) => d.isDirectory() && !/^(node_modules|\.git)$/.test(d.name)).slice(0, 20).map((d) => path.join(ctx.worktree, d.name))); } catch { /* 폴더 없음 */ }
+  return dirs.some((d) => ['', '.cmd', '.ps1'].some((ext) => fs.existsSync(path.join(d, 'node_modules', '.bin', name + ext))));
+}
+
+/** npx: 로컬에 설치된 도구만(내려받지 않음), 그리고 그 도구의 규칙을 따른다 */
+function evalNpx(tokens, ctx) {
+  const args = tokens.slice(1);
+  let i = 0;
+  for (; i < args.length && args[i].startsWith('-'); i++) {
+    if (/^(-y|--yes|-p|--package|-c|--call)(=|$)/.test(args[i])) return R(ask(`npx ${args[i]} 는 패키지를 내려받거나 인라인 명령을 실행합니다.`), true);
+  }
+  const name = args[i];
+  if (!name) return R(ask('npx 실행 대상이 없습니다.'), true);
+  if (!localBin(ctx, name.replace(/@[^/]*$/, ''))) return R(ask(`npx ${name}: 작업 폴더에 설치돼 있지 않아 내려받아 실행합니다.`), true);
+  if (!LOCAL_TOOLS[name]) return R(ask(`npx ${name} 는 승인이 필요합니다(허용 목록에 없는 로컬 도구).`), true);
+  return evalTool(name, args.slice(i + 1));
+}
+
+/** curl: localhost(내 개발 서버) 확인만 허용. 외부 주소·우회 옵션은 승인 */
+const CURL_VALUE_FLAGS = new Set(['-H', '--header', '-X', '--request', '-d', '--data', '--data-raw', '--data-binary', '--data-urlencode', '--json',
+  '-A', '--user-agent', '-e', '--referer', '-m', '--max-time', '--connect-timeout', '-w', '--write-out', '-b', '--cookie', '-u', '--user', '-F', '--form', '-o', '--output', '-T', '--upload-file', '--retry']);
+const CURL_ASK_FLAGS = /^(-K|--config|-x|--proxy|--preproxy|--socks.*|--resolve|--connect-to|-L|--location|--dns-servers|--doh-url|--unix-socket|--abstract-unix-socket)(=|$)/;
+const LOCAL_URL = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$|\?)/i;
+function evalCurl(tokens) {
+  const args = tokens.slice(1);
+  const urls = [];
+  let writes = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (CURL_ASK_FLAGS.test(a)) return R(ask(`curl ${a} 는 다른 주소로 연결될 수 있어 승인이 필요합니다.`), true);
+    if (a === '-o' || a === '--output' || a === '-O' || a === '--remote-name' || a.startsWith('--output=')) writes = true;
+    if (a === '--url') { urls.push(args[++i] ?? ''); continue; }
+    if (a.startsWith('--url=')) { urls.push(a.slice(6)); continue; }
+    if (CURL_VALUE_FLAGS.has(a)) { i++; continue; }
+    if (a.startsWith('-')) continue;
+    urls.push(a);
+  }
+  if (!urls.length) return R(ask('curl 대상 주소가 없습니다.'), true);
+  if (!urls.every((u) => LOCAL_URL.test(u))) return R(ask('네트워크 다운로드/전송 명령입니다(localhost 가 아닌 주소).'), true);
+  return R(allow(), writes);
+}
+
 function evalSegment(tokens, ctx) {
   const head = tokens[0];
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) return R(ask('환경변수를 지정하는 명령입니다.'), true);
@@ -231,10 +376,16 @@ function evalSegment(tokens, ctx) {
     return R(risky ? deny('재귀/강제 삭제는 허용되지 않습니다.') : ask('파일 삭제는 승인이 필요합니다.'), true);
   }
   if (verb === 'git') return evalGit(tokens, ctx);
-  if (NPM_LIKE.has(verb)) return evalNpmLike(verb, tokens);
-  if (['npx', 'pnpx', 'bunx'].includes(verb)) return R(ask('npx 는 패키지를 내려받아 실행합니다.'), true);
+  if (NPM_LIKE.has(verb)) return evalNpmLike(verb, tokens, ctx);
+  if (['npx', 'pnpx', 'bunx'].includes(verb)) return evalNpx(tokens, ctx);
+  if (verb === 'node') return evalNode(tokens);
+  if (['python', 'python3', 'py'].includes(verb)) return evalPython(tokens);
+  if (verb === 'pip' || verb === 'pip3') return evalPip(tokens);
+  if (verb === 'curl') return evalCurl(tokens);
+  if (BUILD_CLIS[verb]) return evalBuildCli(verb, tokens);
+  if (LOCAL_TOOLS[verb]) return evalTool(verb, tokens.slice(1));
   if (['gradlew', 'gradle', 'mvnw', 'mvn'].includes(verb)) return evalGradleMaven(verb, tokens);
-  if (['node', 'python', 'python3', 'py', 'java', 'deno'].includes(verb)) return R(ask('임의 스크립트/프로그램 실행입니다.'), true);
+  if (['java', 'deno', 'bun'].includes(verb)) return R(ask('임의 스크립트/프로그램 실행입니다.'), true);
 
   if (verb === 'find') {
     const bad = tokens.some((t) => ['-delete', '-exec', '-execdir', '-ok', '-fprint', '-fprintf'].includes(t));

@@ -204,15 +204,15 @@ node server/index.mjs
 
 | | 예시 |
 |---|---|
-| **자동 허용** | 파일 읽기(worktree 안), 자기 worktree 안 편집, `git status/diff/add/commit`, `npm test`·`npm run build`·`npm ci`, `./gradlew test/build`, 웹 검색/조회 |
-| **승인 필요** | 의존성 추가(`npm i <pkg>`), `git push/merge/reset --hard`, `npx`, `node script.js`, `curl`, `npm run dev`, 파일 삭제, worktree 밖 읽기, MCP/알 수 없는 도구 |
+| **자동 허용** | 파일 읽기(worktree 안), 자기 worktree 안 편집, `git status/diff/add/commit`, `npm test`·`npm run build`·`npm ci`, `./gradlew test/build`, worktree 안 스크립트·테스트 실행(`node x.mjs`, `node --test`, `python -m pytest`, `go test`, `cargo test`, `make test` 등), **로컬에 설치된** 개발 도구(`npx tsc/vitest/eslint/prettier/jest/playwright test` 등), `curl localhost`, 웹 검색/조회 |
+| **승인 필요** | 의존성 추가(`npm i <pkg>`, `pip install`), `git push/merge/reset --hard`, 인라인 코드(`node -e`, `python -c`), 로컬에 없는 `npx` 패키지(내려받기), 배포·외부 서비스 도구, 감시 모드·개발 서버(`npm run dev`, `vitest --watch`, `vite`), 외부 주소 `curl`, 파일 삭제, worktree 밖 읽기, MCP/알 수 없는 도구 |
 | **항상 거부** | `rm -rf`, `git push --force`, 중첩 셸(`powershell`, `bash -c`), `ssh`/`docker`/`sudo`, 환경변수·API 키 읽기, `.env`/`.ssh`/키 파일, worktree 밖 쓰기, `.git`/`.claude` 쓰기 |
 
 거부된 이유는 에이전트에게 그대로 전달됩니다(우회하지 말고 보고하도록 안내).
 
 ## 보안 — 꼭 읽어 주세요
 
-- **이 정책은 샌드박스가 아니라 안전장치입니다.** 에이전트는 내 Windows 계정 권한으로 돌아가고, 셸 명령 분석은 우회될 수 있습니다. 그래서 알려진 안전한 명령만 자동 허용하고 애매하면 승인을 받게 했지만, `npm test` 같은 허용 명령도 결국 프로젝트의 스크립트를 실행합니다. **중요한 파일/키가 있는 저장소에 바로 쓰지 말고**, 필요하면 나중에 Docker 나 별도 Windows 사용자 계정으로 격리를 강화하세요.
+- **이 정책은 샌드박스가 아니라 안전장치입니다.** 에이전트는 내 Windows 계정 권한으로 돌아가고, 셸 명령 분석은 우회될 수 있습니다. 그래서 알려진 안전한 명령만 자동 허용하고 애매하면 승인을 받게 했지만, `npm test` 같은 허용 명령도 결국 프로젝트의 스크립트를 실행합니다. 같은 이유로 worktree 안의 파일을 `node`/`python` 으로 실행하는 것도 자동 허용합니다(에이전트가 `package.json` 을 고쳐 `npm run` 으로 실행할 수 있으니 묻는 의미가 없습니다). 대신 명령만 봐서는 내용을 알 수 없는 인라인 코드와, 밖에서 코드를 내려받는 실행은 계속 묻습니다. **중요한 파일/키가 있는 저장소에 바로 쓰지 말고**, 필요하면 나중에 Docker 나 별도 Windows 사용자 계정으로 격리를 강화하세요.
 - 서버는 `127.0.0.1` 에만 열리고, 매 실행마다 **랜덤 토큰**과 **Host/Origin 검사**로 보호됩니다. 방문한 다른 웹사이트가 localhost API 를 몰래 호출해 승인 버튼을 누르는 것을 막기 위한 장치입니다. `host` 를 `0.0.0.0` 으로 바꾸지 마세요.
 - 에이전트 프로세스에는 **허용 목록에 있는 환경변수만** 전달됩니다(PATH, USERPROFILE, ANTHROPIC_API_KEY 등). 내 셸에 있는 다른 토큰/키는 전달되지 않습니다.
 - 에이전트가 읽는 웹 페이지/이슈/파일 안의 지시문(프롬프트 인젝션)은 역할 프롬프트에서 "데이터로만 취급"하도록 안내하지만, 최종 방어선은 **승인 단계**입니다. 승인창의 명령을 읽고 누르세요.
