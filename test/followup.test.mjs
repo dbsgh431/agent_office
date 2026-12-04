@@ -9,64 +9,12 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { loadConfig } from '../server/config.mjs';
 import { startServer } from '../server/index.mjs';
+import { engineBin as makeBin } from './fake-engine.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'office-follow-'));
 const repo = path.join(tmp, 'repo');
 const logFile = path.join(tmp, 'calls.jsonl');
 let app;
-
-const FAKE_SRC = `
-import fs from 'node:fs';
-const kind = process.argv[2]; const args = process.argv.slice(3);
-if (args[0] === '--version') { console.log(kind + ' fake'); process.exit(0); }
-// claude 는 stream-json 입력(한 줄에 메시지 하나, 결과가 나올 때까지 입력이 열려 있음), codex 는 stdin 끝까지
-const streaming = args.includes('--input-format');
-let input = '', buf = '', msgs = [];
-const textOf = (l) => { try { return JSON.parse(l).message.content; } catch { return l; } };
-process.stdin.on('data', (d) => {
-  if (!streaming) { input += d; return; }
-  buf += d; let i;
-  while ((i = buf.indexOf('\\n')) >= 0) {
-    const m = textOf(buf.slice(0, i)); buf = buf.slice(i + 1); msgs.push(m);
-    console.log(JSON.stringify({ type: 'user', message: { role: 'user', content: m } })); // --replay-user-messages
-    if (msgs.length === 1) { input = m; if (!/WAIT_MSG/.test(m)) run(); else setTimeout(() => { if (msgs.length === 1) run(); }, 4000); }
-    else { input = msgs.join('\\n---\\n'); run(); }
-  }
-});
-process.stdin.on('end', () => { if (!streaming) run(); else process.exit(0); });
-let ran = false;
-function run() {
-  if (ran) return; ran = true;
-  if (!streaming && /WAIT_MSG/.test(input)) setTimeout(go, 3000); else go(); // codex: 실행 중인 척 잠시 머문다
-}
-function go() {
-  fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ kind, args, cwd: process.cwd(), input }) + '\\n');
-  const n = fs.readdirSync('.').filter((f) => f.startsWith('note')).length + 1;
-  fs.writeFileSync('note' + n + '.txt', 'run ' + n + '\\n');
-  const out = (o) => console.log(JSON.stringify(o));
-  if (kind === 'claude') {
-    out({ type: 'system', subtype: 'init', session_id: 'sess-1' });
-    out({ type: 'result', subtype: 'success', total_cost_usd: 0.1, num_turns: 2, result: 'answer ' + n });
-  } else {
-    out({ type: 'thread.started', thread_id: 'th-1' });
-    out({ type: 'item.completed', item: { type: 'agent_message', text: 'codex answer ' + n } });
-    out({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } });
-  }
-}`;
-
-function engineBin(kind) {
-  const script = path.join(tmp, 'fake-engine.mjs');
-  fs.writeFileSync(script, FAKE_SRC);
-  if (process.platform === 'win32') {
-    const cmd = path.join(tmp, `${kind}.cmd`);
-    fs.writeFileSync(cmd, `@node "${script}" ${kind} %*\r\n`);
-    return cmd;
-  }
-  const sh = path.join(tmp, kind);
-  fs.writeFileSync(sh, `#!/bin/sh\nexec node "${script}" ${kind} "$@"\n`);
-  fs.chmodSync(sh, 0o755);
-  return sh;
-}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(p, { method = 'GET', body } = {}) {
@@ -97,7 +45,7 @@ before(async () => {
   }));
   app = await startServer(loadConfig({
     OFFICE_CONFIG: cfg, OFFICE_DATA: path.join(tmp, 'data'), PORT: '0',
-    OFFICE_CLAUDE_BIN: engineBin('claude'), OFFICE_CODEX_BIN: engineBin('codex'),
+    OFFICE_CLAUDE_BIN: makeBin(tmp, logFile, 'claude'), OFFICE_CODEX_BIN: makeBin(tmp, logFile, 'codex'),
   }));
 });
 after(async () => { await app?.close(); fs.rmSync(tmp, { recursive: true, force: true }); });

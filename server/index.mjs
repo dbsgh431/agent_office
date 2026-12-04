@@ -16,7 +16,7 @@ const MAX_BODY = 1024 * 1024;
 
 export async function startServer(config) {
   const db = openDb(config.dataDir);
-  db.markStale();
+  db.cancelStaleApprovals();
   const rules = createRules(config.dataDir);
   const guidelines = createGuidelines({ dataDir: config.dataDir, projects: config.projects, roles: config.roles });
 
@@ -26,6 +26,7 @@ export async function startServer(config) {
   const sse = new Set();
   const pending = new Map(); // approvalId -> { agentId, finish, timer }
   let baseUrl = '';
+  let closed = false;
   let allowedHosts = new Set();
   let allowedOrigins = new Set();
 
@@ -42,6 +43,8 @@ export async function startServer(config) {
   const runner = createRunner({ config, db, broadcast, getUrl: () => baseUrl, token, cancelApprovals, getReview: () => review, guidelines });
   const opener = createOpener({ config });
   const review = createReview({ config, db, broadcast, isRunning: (id) => runner.isRunning(id) });
+  // 이전 실행에서 끊긴 작업 정리: 대기열 복원, 이어갈 수 있는 작업은 이어서 실행 대기 (실제 실행은 엔진 점검 뒤 drain)
+  const recovered = await runner.recover();
 
   // ───────── 승인 요청 (훅 요청을 붙잡아 두었다가 사람이 결정하면 응답) ─────────
   function requestApproval(agent, tool, input, summary, detail, why, res) {
@@ -164,7 +167,7 @@ export async function startServer(config) {
       maxBudgetUsd: config.maxBudgetUsd,
       now: Date.now(),
       roles: Object.fromEntries(Object.entries(config.roles).map(([k, v]) => [k, { label: v.label, description: v.description, bash: v.bash, writePaths: v.writePaths ?? null, prompt: v.prompt }])),
-      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, guidelines: gl, ...a }) => ({ ...a, applied_guidelines: (() => { try { return JSON.parse(gl ?? 'null'); } catch { return null; } })(), has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
+      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, guidelines: gl, early_msgs, ...a }) => ({ ...a, applied_guidelines: (() => { try { return JSON.parse(gl ?? 'null'); } catch { return null; } })(), has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
       approvals: db.listPendingApprovals(),
       rules: rules.list(),
       guidelines: guidelines.list(), guidelineTotals: guidelines.totals(),
@@ -318,14 +321,20 @@ export async function startServer(config) {
   }).then((c) => {
     if (!c.ok) console.warn(`\n  ⚠ Claude Code(claude)를 실행할 수 없습니다: ${c.error}\n    설치 후 새 PowerShell 창에서 'claude --version' 확인 → 그 창에서 서버를 다시 실행하세요.\n`);
     broadcast('agent');
-  });
+    if (!closed) return runner.drain(); // 복구한 대기열을 실행
+  }).catch((e) => { if (!closed) console.warn(`  ⚠ 대기열 시작 실패: ${e.message}`); }).then(() => broadcast('agent'));
+
+  const r = recovered;
+  if (r.requeued + r.resumed + r.restarted + r.lost) console.log(`  재시작 복구 → 대기열 복원 ${r.requeued} · 이어서 실행 ${r.resumed} · 처음부터 다시 ${r.restarted} · 연결 끊김 ${r.lost}`);
 
   return {
     url: baseUrl,
+    recovered,
     token,
     db,
     config,
     async close() {
+      closed = true;
       runner.shutdown();
       for (const p of [...pending.values()]) p.finish('deny', 'cancelled', '서버 종료');
       for (const r of sse) r.end();

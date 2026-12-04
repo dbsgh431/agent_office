@@ -195,13 +195,19 @@ test('훅 스크립트는 서버에 연결할 수 없으면 PreToolUse 를 거�
   assert.equal(r3.status, 2);
 });
 
-test('서버 재시작 시 이전 실행 중이던 에이전트는 lost 로 표시된다', async () => {
+test('서버 재시작: 시작 단계에서 끊긴 작업은 처음부터 다시, 자동 재개를 끄면 lost', async () => {
   const dir = path.join(tmp, 'data3');
-  const cfg = loadConfig({ OFFICE_REPO: repo, OFFICE_DATA: dir, PORT: '0', OFFICE_CLAUDE_BIN: FAKE });
+  const cfg = loadConfig({ OFFICE_REPO: repo, OFFICE_DATA: dir, PORT: '0', OFFICE_CLAUDE_BIN: FAKE, OFFICE_MAX_AGENTS: '0' });
   const s1 = await startServer(cfg);
   s1.db.insertAgent({ id: 'dev-zzz', name: 'z', role: 'developer', task: 't', status: 'working', branch: 'b', worktree: null });
   s1.db.raw.exec(`UPDATE agents SET status='working' WHERE id='dev-zzz'`);
   await s1.close();
   const s2 = await startServer(cfg);
-  try { assert.equal(s2.db.getAgent('dev-zzz').status, 'lost'); } finally { await s2.close(); }
+  try {
+    assert.equal(s2.recovered.restarted, 1);
+    assert.equal(s2.db.getAgent('dev-zzz').status, 'queued');
+    s2.db.raw.exec(`UPDATE agents SET status='working' WHERE id='dev-zzz'`);
+  } finally { await s2.close(); }
+  const s3 = await startServer(loadConfig({ OFFICE_REPO: repo, OFFICE_DATA: dir, PORT: '0', OFFICE_CLAUDE_BIN: FAKE, OFFICE_AUTO_RESUME: '0' }));
+  try { assert.equal(s3.db.getAgent('dev-zzz').status, 'lost'); } finally { await s3.close(); }
 });

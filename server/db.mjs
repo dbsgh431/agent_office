@@ -8,7 +8,7 @@ const AGENT_COLUMNS = new Set([
   'name', 'role', 'task', 'status', 'current', 'thought', 'branch', 'worktree', 'pid',
   'updated_at', 'cost_usd', 'turns', 'result', 'exit_code',
   'base_sha', 'base_branch', 'started_at', 'finished_at', 'merged_at', 'merge_sha', 'discarded_at',
-  'parent_id', 'context', 'project', 'repos', 'model', 'session_id', 'followup', 'guidelines',
+  'parent_id', 'context', 'project', 'repos', 'model', 'session_id', 'followup', 'guidelines', 'recoveries', 'early_msgs',
 ]);
 
 const clip = (v, n) => (v == null ? null : String(v).slice(0, n));
@@ -37,7 +37,7 @@ export function openDb(dataDir) {
   // 이전 버전으로 만든 DB 에는 없는 컬럼을 추가한다 (기존 데이터는 그대로 유지)
   const have = new Set(db.prepare('PRAGMA table_info(agents)').all().map((c) => c.name));
   for (const [col, type] of [['base_sha', 'TEXT'], ['base_branch', 'TEXT'], ['started_at', 'INTEGER'], ['finished_at', 'INTEGER'],
-    ['merged_at', 'INTEGER'], ['merge_sha', 'TEXT'], ['discarded_at', 'INTEGER'], ['parent_id', 'TEXT'], ['context', 'TEXT'], ['project', 'TEXT'], ['repos', 'TEXT'], ['model', 'TEXT'], ['session_id', 'TEXT'], ['followup', 'TEXT'], ['guidelines', 'TEXT']]) {
+    ['merged_at', 'INTEGER'], ['merge_sha', 'TEXT'], ['discarded_at', 'INTEGER'], ['parent_id', 'TEXT'], ['context', 'TEXT'], ['project', 'TEXT'], ['repos', 'TEXT'], ['model', 'TEXT'], ['session_id', 'TEXT'], ['followup', 'TEXT'], ['guidelines', 'TEXT'], ['recoveries', 'INTEGER'], ['early_msgs', 'TEXT']]) {
     if (!have.has(col)) db.exec(`ALTER TABLE agents ADD COLUMN ${col} ${type}`);
   }
 
@@ -47,11 +47,8 @@ export function openDb(dataDir) {
   return {
     raw: db,
 
-    /** 서버가 재시작되면 이전 실행의 에이전트/승인 요청은 더 이상 유효하지 않습니다. */
-    markStale() {
-      const now = Date.now();
-      q(`UPDATE agents SET status='lost', current=NULL, pid=NULL, updated_at=?, finished_at=? WHERE status IN (${activeList})`).run(now, now);
-      q(`UPDATE agents SET status='lost', current='서버가 재시작되어 대기열에서 취소됨', updated_at=?, finished_at=? WHERE status='queued'`).run(now, now);
+    /** 서버가 재시작되면 이전 실행의 승인 요청은 더 이상 유효하지 않습니다. (작업 자체의 복구는 runner.recover) */
+    cancelStaleApprovals() {
       q(`UPDATE approvals SET status='cancelled', decided_at=?, decision_note='서버 재시작' WHERE status='pending'`).run(Date.now());
     },
 

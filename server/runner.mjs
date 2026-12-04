@@ -8,6 +8,7 @@ import { targetsOf, parseRepos } from './workspace.mjs';
 import { modelAllowedFor } from './projects.mjs';
 import { codexEvent, newCodexState, CODEX_NOTE } from './codex.mjs';
 import { renderGuidelines, guidelineChanges } from './guidelines.mjs';
+import { ACTIVE_STATUSES } from './db.mjs';
 
 const execFileP = promisify(execFile);
 const HOOK_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'office-hook.mjs');
@@ -47,7 +48,12 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
   const SETUP_TIMEOUT_MS = 10 * 60 * 1000;
   const stopped = new Set();
   const live = new Map(); // id -> { send(text) → bool, close() }  실행 중인 claude 의 입력 통로 (stream-json)
-  const early = new Map(); // id -> [text]  시작 전(대기열·준비 중)에 받은 지시 — 시작할 때 처음 지시와 함께 보낸다
+  // 시작 전(대기열·준비 중)에 받은 지시 — 시작할 때 처음 지시와 함께 보낸다. 서버가 재시작돼도 남도록 DB(early_msgs)에 둔다
+  const early = {
+    get: (id) => { try { const v = JSON.parse(db.getAgent(id)?.early_msgs ?? 'null'); return Array.isArray(v) ? v : null; } catch { return null; } },
+    set: (id, list) => db.updateAgent(id, { early_msgs: JSON.stringify(list) }),
+    delete: (id) => db.updateAgent(id, { early_msgs: null }),
+  };
   const worktreesDir = path.join(config.dataDir, 'worktrees');
   const settingsDir = path.join(config.dataDir, 'settings');
 
@@ -631,10 +637,98 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
     broadcast('agent');
   }
 
+  // ── 재시작 복구 ──
+  // 서버가 꺼졌다 켜지면(재부팅·창 닫기·오류) 이전 실행의 상태를 정리하고 이어갈 수 있는 작업은 이어간다.
+  // - 대기 중이던 작업: 그대로 대기열에 남는다
+  // - 실행 중이던 작업 + 대화 기록 있음: 같은 작업 폴더·같은 대화로 "끊긴 곳부터 이어서" 다시 실행
+  // - 엔진이 시작도 못 한 작업(대화 기록 없음, 실행한 적 없음): 만들다 만 작업 폴더를 지우고 처음부터 다시
+  // - 이전 프로세스가 살아 있는데 우리 작업인지 확인할 수 없으면(재부팅 후 같은 pid 를 다른 프로그램이 쓰는 경우 등) 건드리지 않고 "연결 끊김"으로 둔다
+  const RESUME_TEXT = '서버가 재시작되어 작업이 중간에 끊겼습니다. 마지막으로 하던 도구 호출은 끝나지 않았을 수 있습니다(승인을 기다리던 요청은 취소됨). git status 와 작업 폴더 상태를 먼저 확인한 뒤, 원래 작업을 이어서 끝내세요.';
+  const MAX_RECOVERIES = 3; // 같은 작업 때문에 서버가 계속 죽는 경우를 대비한 자동 재개 횟수 한도
+
+  /** 이전 실행의 프로세스가 살아 있는지, 살아 있다면 명령줄 */
+  async function procInfo(pid) {
+    try { process.kill(pid, 0); } catch (e) { if (e.code === 'ESRCH') return { alive: false }; }
+    try {
+      const { stdout } = process.platform === 'win32'
+        ? await execFileP('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`], { timeout: 15000, windowsHide: true })
+        : await execFileP('ps', ['-o', 'args=', '-p', String(pid)], { timeout: 5000 });
+      return { alive: true, cmd: stdout.trim() };
+    } catch { return { alive: true, cmd: '' }; }
+  }
+  async function killPid(pid) {
+    if (process.platform === 'win32') { try { await execFileP('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }); } catch { /* 이미 종료 */ } return; }
+    try { process.kill(pid, 'SIGTERM'); } catch { /* 이미 종료 */ }
+  }
+  /** 엔진이 시작도 못 한 작업의 작업 폴더·브랜치를 지운다. 커밋이 있으면 지우지 않고 false */
+  async function resetWorkspace(a, project) {
+    const root = path.join(worktreesDir, a.id);
+    for (const t of targetsOf(project, { ...a, worktree: a.worktree || root })) {
+      if (!t.wt) continue;
+      const n = Number((await execFileP('git', ['-C', t.wt, 'rev-list', '--count', `${t.base_sha}..HEAD`]).catch(() => ({ stdout: '0' }))).stdout.trim());
+      if (n > 0) return false;
+    }
+    for (const r of project.repos) {
+      const wt = r.dir ? path.join(root, r.dir) : root;
+      try { await execFileP('git', ['-C', r.repo, 'worktree', 'remove', '--force', wt]); } catch { /* 없거나 이미 지워짐 */ }
+      try { await execFileP('git', ['-C', r.repo, 'worktree', 'prune']); } catch { /* 무시 */ }
+      try { await execFileP('git', ['-C', r.repo, 'branch', '-D', `agent/${a.id}`]); } catch { /* 브랜치가 아직 없음 */ }
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+    return true;
+  }
+
+  async function recover() {
+    const out = { requeued: 0, resumed: 0, restarted: 0, lost: 0 };
+    const now = Date.now();
+    for (const a of db.listAgents().reverse()) { // 오래된 것부터
+      if (a.status === 'queued') {
+        db.updateAgent(a.id, { current: '서버 재시작 후 대기열에 복원됨' });
+        db.addEvent(a.id, 'notice', null, '서버가 재시작되어 대기열에 다시 넣었습니다.', null);
+        out.requeued++; continue;
+      }
+      if (!ACTIVE_STATUSES.includes(a.status)) continue;
+      const lose = (why) => {
+        db.updateAgent(a.id, { status: 'lost', current: null, pid: null, finished_at: now });
+        db.addEvent(a.id, 'exit', null, why, null);
+        out.lost++;
+      };
+      if (a.pid) {
+        const p = await procInfo(a.pid);
+        if (p.alive) {
+          if (p.cmd && p.cmd.includes(a.id)) await killPid(a.pid); // 우리 작업이 남긴 프로세스: 같은 폴더에서 둘이 돌지 않게 끝낸다
+          else { lose(`서버 재시작: 이전 실행(pid ${a.pid})이 남아 있을 수 있어 자동으로 이어가지 않았습니다. 확인한 뒤 상세 화면에서 추가 지시로 이어가세요.`); continue; }
+        }
+      }
+      const project = config.projectFor(a);
+      if (!project) { lose('서버 재시작: 이 작업의 프로젝트가 설정에 없어 이어갈 수 없습니다.'); continue; }
+      if (!config.autoResume) { lose('서버가 재시작되어 연결이 끊겼습니다. 상세 화면에서 추가 지시로 이어갈 수 있습니다.'); continue; }
+      const tries = Number(a.recoveries ?? 0);
+      if (tries >= MAX_RECOVERIES) { lose(`서버 재시작으로 ${MAX_RECOVERIES}번 이어갔지만 또 끊겨서 자동 재개를 멈췄습니다. 상세 화면에서 확인 후 추가 지시로 이어가세요.`); continue; }
+      const hasWt = Boolean(a.worktree && fs.existsSync(a.worktree));
+      const ranBefore = Boolean(a.session_id || a.result || Number(a.turns) > 0);
+      if (!ranBefore) {
+        let reset = false;
+        try { reset = await resetWorkspace(a, project); } catch (e) { lose(`서버 재시작: 만들다 만 작업 폴더를 정리하지 못했습니다 (${firstLine(e.message)})`); continue; }
+        if (reset) {
+          db.updateAgent(a.id, { status: 'queued', pid: null, current: '서버 재시작 — 처음부터 다시 시작 대기', worktree: null, branch: null, repos: null, base_sha: null, base_branch: null, started_at: null, recoveries: tries + 1 });
+          db.addEvent(a.id, 'notice', null, '서버가 재시작되었습니다. 시작 단계에서 끊긴 작업이라 처음부터 다시 시작합니다.', null);
+          out.restarted++; continue;
+        }
+      }
+      if (!hasWt) { lose('서버가 재시작되었지만 작업 폴더가 없어 이어갈 수 없습니다.'); continue; }
+      const text = a.followup != null ? `${RESUME_TEXT}\n\n끊기기 전에 받아 둔 추가 지시도 이어서 반영하세요:\n${a.followup}` : RESUME_TEXT;
+      db.updateAgent(a.id, { status: 'queued', followup: text, pid: null, current: '서버 재시작 — 같은 대화로 이어서 실행 대기', recoveries: tries + 1 });
+      db.addEvent(a.id, 'notice', null, a.session_id ? '서버가 재시작되어, 끊긴 작업을 같은 대화로 이어서 실행합니다.' : '서버가 재시작되어, 같은 작업 폴더에서 이어서 실행합니다 (대화 기록이 없어 지시와 응답을 참고 자료로 넘김).', null);
+      out.resumed++;
+    }
+    return out;
+  }
+
   function shutdown() {
     for (const [id, child] of running) { stopped.add(id); killTree(child); }
     for (const [id, pr] of prep) { stopped.add(id); if (pr.child) killTree(pr.child); }
   }
 
-  return { startAgent, promptPreview, followUp, sendMessage, drain, stop, cleanup, shutdown, claudeStatus, checkEngines, claudeInfo: () => engineInfo.claude ?? null, engines: () => ({ ...engineInfo }), isRunning: (id) => running.has(id) || prep.has(id) };
+  return { startAgent, recover, promptPreview, followUp, sendMessage, drain, stop, cleanup, shutdown, claudeStatus, checkEngines, claudeInfo: () => engineInfo.claude ?? null, engines: () => ({ ...engineInfo }), isRunning: (id) => running.has(id) || prep.has(id) };
 }

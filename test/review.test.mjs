@@ -159,7 +159,7 @@ test('대기 중인 작업은 취소할 수 있고, 취소하면 시작되지 �
   assert.equal(cur.worktree, null);
 });
 
-test('서버가 재시작되면 대기열에 있던 작업은 취소(lost) 처리된다', async () => {
+test('서버가 재시작되어도 대기열에 있던 작업은 대기열에 남는다', async () => {
   const dir = path.join(tmp, 'data-restart');
   const cfg = loadConfig({ OFFICE_REPO: repo, OFFICE_DATA: dir, PORT: '0', OFFICE_CLAUDE_BIN: FAKE, OFFICE_MAX_AGENTS: '0' });
   const s1 = await startServer(cfg);
@@ -168,7 +168,7 @@ test('서버가 재시작되면 대기열에 있던 작업은 취소(lost) 처�
   assert.equal(q.status, 'queued');
   await s1.close();
   const s2 = await startServer(cfg);
-  try { assert.equal(s2.db.getAgent(q.id).status, 'lost'); } finally { await s2.close(); }
+  try { assert.equal(s2.db.getAgent(q.id).status, 'queued'); assert.equal(s2.recovered.requeued, 1); } finally { await s2.close(); }
 });
 
 // ───────── 이어서 지시 ─────────
