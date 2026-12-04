@@ -10,7 +10,10 @@
           "copy": [
             "src/main/resources/application-local.yml"
           ],
-          "setup": []
+          "setup": [],
+          "verify": [
+            "gradlew.bat test"
+          ]
         },
         {
           "dir": "frontend",
@@ -20,7 +23,15 @@
           ],
           "setup": [
             "npm ci"
-          ]
+          ],
+          "verify": [
+            "npm run lint",
+            "npm run build"
+          ],
+          "dev": {
+            "command": "npm run dev -- --port {port}",
+            "url": "http://localhost:{port}/"
+          }
         }
       ],
       "promptHeader": "이 작업은 Spring Boot 백엔드(backend/)와 Nuxt 4 프론트(frontend/)를 함께 수정하는 풀스택 작업입니다. API 를 바꾸면 프론트의 호출부도 함께 맞추세요. 백엔드는 기존 패키지 구조와 네이밍을 따르고 테스트는 gradlew.bat test 로 실행합니다. 프론트는 npm run lint 와 npm run build 로 확인합니다."
