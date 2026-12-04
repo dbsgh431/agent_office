@@ -7,10 +7,10 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../server/config.mjs';
 import { startServer } from '../server/index.mjs';
+import { fakeClaudeBin } from './fake-engine.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const FAKE = path.join(here, 'fake-claude.mjs');
-fs.chmodSync(FAKE, 0o755);
+const FAKE = fakeClaudeBin(fs.mkdtempSync(path.join(os.tmpdir(), 'office-fakebin-'))); // Windows 에서는 .cmd 로 감싼다
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'office-review-'));
 const repo = path.join(tmp, 'repo');
@@ -33,6 +33,8 @@ before(async () => {
   fs.mkdirSync(repo, { recursive: true });
   git('init', '-q', '-b', 'main');
   git('config', 'user.email', 't@t'); git('config', 'user.name', 't');
+  // Windows 의 Git 은 기본으로 core.autocrlf=true 라 체크아웃한 파일이 CRLF 가 된다. 파일 내용을 그대로 비교하려고 끈다
+  git('config', 'core.autocrlf', 'false');
   fs.writeFileSync(path.join(repo, 'README.md'), 'hello\n');
   git('add', '-A'); git('commit', '-q', '-m', 'init');
   app = await startServer(loadConfig({ OFFICE_REPO: repo, OFFICE_DATA: path.join(tmp, 'data'), PORT: '0', OFFICE_CLAUDE_BIN: FAKE, OFFICE_MAX_AGENTS: '2' }));

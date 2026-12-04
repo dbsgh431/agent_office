@@ -103,3 +103,21 @@ test('Codex JSONL 이벤트를 오피스 상태와 활동 로그로 바꾼다', 
   assert.deepEqual(run({ type: 'item.started', item: { type: 'todo_list' } }), { patch: null, events: [] });
   assert.deepEqual(run({}), { patch: null, events: [] });
 });
+
+test('OFFICE_REPO 를 직접 지정하면 기본 설정 파일(office.config.json)보다 우선한다', async () => {
+  const { loadProjects } = await import('../server/projects.mjs');
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'office-prec-'));
+  const real = path.join(root, 'real-repo'), other = path.join(root, 'test-repo');
+  fs.writeFileSync(path.join(root, 'office.config.json'), JSON.stringify({ projects: [{ id: 'real', name: 'Real', repo: real }] }));
+  const roles = { developer: { bash: 'full' } };
+  // 설정 파일만 있으면 설정 파일
+  assert.equal(loadProjects({ env: {}, root, roles }).projects[0].repo, real);
+  // OFFICE_REPO 를 주면 그 저장소 (테스트가 실제 저장소에서 작업·머지하던 문제의 회귀 방지)
+  const p = loadProjects({ env: { OFFICE_REPO: other }, root, roles });
+  assert.equal(p.source, 'OFFICE_REPO');
+  assert.equal(p.projects[0].repo, path.resolve(other));
+  // OFFICE_CONFIG 를 직접 주면 그 파일이 우선
+  assert.equal(loadProjects({ env: { OFFICE_REPO: other, OFFICE_CONFIG: path.join(root, 'office.config.json') }, root, roles }).projects[0].repo, real);
+  fs.rmSync(root, { recursive: true, force: true });
+});

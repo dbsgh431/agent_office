@@ -7,11 +7,11 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../server/config.mjs';
 import { startServer } from '../server/index.mjs';
+import { fakeClaudeBin } from './fake-engine.mjs';
 import { createRules } from '../server/rules.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const FAKE = path.join(here, 'fake-claude.mjs');
-fs.chmodSync(FAKE, 0o755);
+const FAKE = fakeClaudeBin(fs.mkdtempSync(path.join(os.tmpdir(), 'office-fakebin-'))); // Windows 에서는 .cmd 로 감싼다
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'office-rules-'));
 const repo = path.join(tmp, 'repo');

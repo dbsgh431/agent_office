@@ -65,7 +65,9 @@ function checkRelative(file, where, p) {
 export function loadProjects({ env, root, roles }) {
   const explicit = env.OFFICE_CONFIG ? path.resolve(env.OFFICE_CONFIG) : null;
   const file = explicit ?? path.join(root, 'office.config.json');
-  const exists = fs.existsSync(file);
+  // 직접 지정한 OFFICE_REPO 는 기본 설정 파일(office.config.json)보다 우선한다.
+  // (그렇지 않으면 설정 파일이 있을 때 OFFICE_REPO 가 조용히 무시되어, 엉뚱한 저장소에서 작업·머지하게 된다)
+  const exists = (explicit || !env.OFFICE_REPO) && fs.existsSync(file);
   if (explicit && !exists) throw new Error(`OFFICE_CONFIG 파일을 찾을 수 없습니다: ${explicit}`);
 
   if (!exists) {

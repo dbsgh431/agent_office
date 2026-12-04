@@ -17,8 +17,7 @@ async function readPrompt() {
   if (!args.includes('--input-format')) { for await (const c of process.stdin) buf += c; return buf; }
   for await (const c of process.stdin) {
     buf += c;
-    const i = buf.indexOf('
-');
+    const i = buf.indexOf('\n');
     if (i >= 0) { try { return JSON.parse(buf.slice(0, i)).message.content; } catch { return buf.slice(0, i); } }
   }
   return buf;

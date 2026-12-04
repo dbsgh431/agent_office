@@ -2,6 +2,7 @@
 // (Windows 에서는 .mjs 를 직접 실행할 수 없으므로 .cmd 로 감싼다)
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const fakeSrc = (logFile) => `
 import fs from 'node:fs';
@@ -56,3 +57,16 @@ export function engineBin(tmp, logFile, kind) {
   return sh;
 }
 
+
+/**
+ * test/fake-claude.mjs 를 claude 실행 파일처럼 쓸 수 있게 한다.
+ * Windows 는 .mjs 를 직접 실행하지 못하므로(파일 연결 없음) node 로 실행하는 .cmd 를 만들어 돌려준다.
+ */
+export function fakeClaudeBin(dir) {
+  const script = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1')), 'fake-claude.mjs');
+  if (process.platform !== 'win32') { fs.chmodSync(script, 0o755); return script; }
+  fs.mkdirSync(dir, { recursive: true });
+  const cmd = path.join(dir, 'fake-claude.cmd');
+  fs.writeFileSync(cmd, `@node "${script}" %*\r\n`);
+  return cmd;
+}
