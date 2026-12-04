@@ -223,7 +223,7 @@ export async function startServer(config) {
 
       if (req.method === 'POST' && (m0 = /^\/api\/agents\/([\w-]+)\/message$/.exec(url.pathname))) {
         const b = await readBody(req);
-        return json(res, 200, await runner.followUp(m0[1], b.text));
+        return json(res, 200, await runner.sendMessage(m0[1], b.text));
       }
 
       let m;

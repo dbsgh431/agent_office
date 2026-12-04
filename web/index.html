@@ -1021,7 +1021,8 @@ const followDrafts = new Map(); // 작업별로 쓰던 추가 지시 (화면이 
 let followFor = null;
 function paintFollow(a) {
   const box = $('dFollow'), ta = $('dFollowText');
-  const show = Boolean(a && canFollowUp(a));
+  // 끝난 작업(추가 지시), 실행 중·시작 전 작업(바로 또는 곧 전달) 모두 메시지를 받는다
+  const show = Boolean(a && (canFollowUp(a) || ACTIVE.has(a.status) || a.status === 'queued'));
   if (followFor !== (a?.id ?? null)) { // 다른 작업을 열었으면 그 작업의 초안으로 바꾼다
     if (followFor) followDrafts.set(followFor, ta.value);
     followFor = a?.id ?? null;
@@ -1029,9 +1030,17 @@ function paintFollow(a) {
   }
   box.hidden = !show;
   if (!show) return;
-  $('dFollowHint').textContent = a.has_session
-    ? '— 같은 대화·작업 폴더·브랜치에서 이어서 합니다 (Ctrl+Enter)'
-    : '— 대화 기록이 없어, 지금까지의 지시와 최종 응답을 참고 자료로 넘겨 같은 브랜치에서 이어갑니다 (Ctrl+Enter)';
+  const codex = modelOfAgent(a)?.engine === 'codex';
+  $('dFollowHint').textContent = a.status === 'queued' || a.status === 'starting'
+    ? '— 아직 시작 전이라, 시작할 때 처음 지시와 함께 전달합니다 (Ctrl+Enter)'
+    : ACTIVE.has(a.status)
+      ? (codex ? '— Codex 는 실행 중에 끼어들 수 없어, 지금 실행이 끝나면 같은 대화로 이어서 전달합니다 (Ctrl+Enter)'
+        : '— 실행 중인 에이전트에게 바로 전달합니다. 지금 하는 도구 호출이 끝나면 반영됩니다 (Ctrl+Enter)')
+      : a.has_session
+        ? '— 같은 대화·작업 폴더·브랜치에서 이어서 합니다 (Ctrl+Enter)'
+        : '— 대화 기록이 없어, 지금까지의 지시와 최종 응답을 참고 자료로 넘겨 같은 브랜치에서 이어갑니다 (Ctrl+Enter)';
+  $('dFollowSend').textContent = ACTIVE.has(a.status) || a.status === 'queued' ? '전달' : '보내기';
+  $('dFollow').querySelector('label').firstChild.textContent = ACTIVE.has(a.status) ? '방향 바꾸기 / 메시지 ' : '추가 지시 ';
 }
 async function sendFollow(e) {
   e?.preventDefault();
@@ -1040,9 +1049,9 @@ async function sendFollow(e) {
   if (!a || !text) { $('dFollowText').focus(); return; }
   $('dFollowSend').disabled = true;
   try {
-    await api(`/api/agents/${a.id}/message`, { method: 'POST', body: JSON.stringify({ text }) });
+    const r = await api(`/api/agents/${a.id}/message`, { method: 'POST', body: JSON.stringify({ text }) });
     followDrafts.delete(a.id); $('dFollowText').value = '';
-    toast('추가 지시를 보냈습니다');
+    toast({ live: '실행 중인 에이전트에게 전달했습니다', after: '지금 실행이 끝나면 이어서 전달합니다', start: '시작할 때 함께 전달합니다' }[r.delivery] ?? '추가 지시를 보냈습니다');
     drawerTab = 'overview'; drawerSig = '';
   } catch (err) { toast(err.message); }
   $('dFollowSend').disabled = false;
@@ -1798,7 +1807,7 @@ function paintSide() {
   if (n === 1) st.append(el('div', { class: 'big' + (now ? '' : ' q') }, now ? '바로 시작합니다' : `대기열 ${queued + 1}번째로 들어갑니다`));
   else st.append(el('div', { class: 'big' + (later ? ' q' : '') }, `${n}개 작업 — 바로 시작 ${now}개${later ? ` · 대기 ${later}개` : ''}`));
   const dm = draftModel(d);
-  st.append(el('div', { class: 'meta' }, `실행 중 ${running}/${state.maxAgents} · 대기 ${queued} · ${dm?.label ?? 'Claude'} · ${dm?.engine === 'codex' ? '비용 상한 없음(Codex)' : `작업당 비용 상한 ${state.maxBudgetUsd}`}`));
+  st.append(el('div', { class: 'meta' }, `실행 중 ${running}/${state.maxAgents} · 대기 ${queued} · ${dm?.label ?? 'Claude'} · ${dm?.engine === 'codex' ? '비용 상한 없음(Codex)' : `작업당 비용 상한 $${state.maxBudgetUsd}`}`));
   // 지시 점검 (막지는 않고 알려만 준다)
   const all = [d.goal, d.detail, d.done, d.ref, d.free].join('\n');
   const checks = [];

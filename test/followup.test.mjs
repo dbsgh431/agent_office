@@ -19,8 +19,27 @@ const FAKE_SRC = `
 import fs from 'node:fs';
 const kind = process.argv[2]; const args = process.argv.slice(3);
 if (args[0] === '--version') { console.log(kind + ' fake'); process.exit(0); }
-let input = ''; process.stdin.on('data', (d) => (input += d));
-process.stdin.on('end', () => {
+// claude 는 stream-json 입력(한 줄에 메시지 하나, 결과가 나올 때까지 입력이 열려 있음), codex 는 stdin 끝까지
+const streaming = args.includes('--input-format');
+let input = '', buf = '', msgs = [];
+const textOf = (l) => { try { return JSON.parse(l).message.content; } catch { return l; } };
+process.stdin.on('data', (d) => {
+  if (!streaming) { input += d; return; }
+  buf += d; let i;
+  while ((i = buf.indexOf('\\n')) >= 0) {
+    const m = textOf(buf.slice(0, i)); buf = buf.slice(i + 1); msgs.push(m);
+    console.log(JSON.stringify({ type: 'user', message: { role: 'user', content: m } })); // --replay-user-messages
+    if (msgs.length === 1) { input = m; if (!/WAIT_MSG/.test(m)) run(); else setTimeout(() => { if (msgs.length === 1) run(); }, 4000); }
+    else { input = msgs.join('\\n---\\n'); run(); }
+  }
+});
+process.stdin.on('end', () => { if (!streaming) run(); else process.exit(0); });
+let ran = false;
+function run() {
+  if (ran) return; ran = true;
+  if (!streaming && /WAIT_MSG/.test(input)) setTimeout(go, 3000); else go(); // codex: 실행 중인 척 잠시 머문다
+}
+function go() {
   fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ kind, args, cwd: process.cwd(), input }) + '\\n');
   const n = fs.readdirSync('.').filter((f) => f.startsWith('note')).length + 1;
   fs.writeFileSync('note' + n + '.txt', 'run ' + n + '\\n');
@@ -33,7 +52,7 @@ process.stdin.on('end', () => {
     out({ type: 'item.completed', item: { type: 'agent_message', text: 'codex answer ' + n } });
     out({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } });
   }
-});`;
+}`;
 
 function engineBin(kind) {
   const script = path.join(tmp, 'fake-engine.mjs');
@@ -141,4 +160,46 @@ test('대화 기록이 없는 작업은 지금까지의 지시·응답을 참고
   assert.ok(!c.args.includes('--resume'));
   assert.match(c.input, /당신은/); // 역할 지시부터 다시
   assert.match(c.input, /## 지금까지의 작업[\s\S]*예전 작업[\s\S]*최종 응답:\nanswer \d[\s\S]*## 추가 지시[\s\S]*이어서 테스트도/);
+});
+
+async function waitRunning(id) {
+  for (let i = 0; i < 200; i++) {
+    const a = await agentOf(id);
+    if (a && ['thinking', 'working', 'researching'].includes(a.status)) return a;
+    await sleep(25);
+  }
+  throw new Error(`${id} 가 시작되지 않음`);
+}
+
+test('실행 중인 Claude 에는 메시지를 바로 전달한다 (같은 프로세스, 새로 띄우지 않음)', async () => {
+  const before = calls().length;
+  const a = (await api('/api/agents', { method: 'POST', body: { role: 'developer', model: 'cl', task: 'WAIT_MSG 오래 걸리는 작업' } })).data;
+  await waitRunning(a.id);
+  const r = await api(`/api/agents/${a.id}/message`, { method: 'POST', body: { text: '방향을 바꿔서 로그인 화면부터' } });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.delivery, 'live');
+  const done = await finished(a.id);
+  assert.equal(done.status, 'done');
+  const mine = calls().slice(before);
+  assert.equal(mine.length, 1, '프로세스는 하나만');
+  assert.match(mine[0].input, /WAIT_MSG[\s\S]*---[\s\S]*작업 중에 받음[\s\S]*방향을 바꿔서 로그인 화면부터/);
+  const evs = (await api(`/api/events?agent=${a.id}`)).data.events;
+  assert.ok(evs.some((e) => e.kind === 'message' && /실행 중 전달/.test(e.summary)));
+});
+
+test('실행 중인 Codex 는 끼어들 수 없으므로, 끝나면 같은 대화로 이어서 전달한다', async () => {
+  const before = calls().length;
+  const a = (await api('/api/agents', { method: 'POST', body: { role: 'developer', model: 'cx', task: 'WAIT_MSG 코덱스 작업' } })).data;
+  await waitRunning(a.id);
+  const r = await api(`/api/agents/${a.id}/message`, { method: 'POST', body: { text: '테스트도 추가해 주세요' } });
+  assert.equal(r.data.delivery, 'after');
+  // 첫 실행이 끝나면 대기열을 거쳐 resume 으로 다시 실행된다
+  for (let i = 0; i < 300 && calls().length - before < 2; i++) await sleep(50);
+  const done = await finished(a.id);
+  assert.equal(done.status, 'done');
+  const [c1, c2] = calls().slice(before);
+  assert.ok(!c1.args.includes('resume'));
+  assert.deepEqual(c2.args.slice(c2.args.indexOf('resume'), c2.args.indexOf('resume') + 2), ['resume', 'th-1']);
+  assert.match(c2.input, /테스트도 추가해 주세요/);
+  assert.equal(c2.cwd, c1.cwd);
 });

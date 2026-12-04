@@ -11,8 +11,19 @@ const settingsPath = args[args.indexOf('--settings') + 1];
 const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
 const hookCmd = settings.hooks.PreToolUse[0].hooks[0].command;
 
-let prompt = '';
-for await (const c of process.stdin) prompt += c;
+// 실제 claude 처럼 --input-format stream-json 이면 한 줄짜리 JSON 메시지를 읽는다(입력은 결과가 나올 때까지 열려 있다)
+async function readPrompt() {
+  let buf = '';
+  if (!args.includes('--input-format')) { for await (const c of process.stdin) buf += c; return buf; }
+  for await (const c of process.stdin) {
+    buf += c;
+    const i = buf.indexOf('
+');
+    if (i >= 0) { try { return JSON.parse(buf.slice(0, i)).message.content; } catch { return buf.slice(0, i); } }
+  }
+  return buf;
+}
+const prompt = await readPrompt();
 
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const base = { session_id: 'fake', cwd: process.cwd() };
