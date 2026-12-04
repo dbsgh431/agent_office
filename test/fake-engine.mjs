@@ -11,13 +11,14 @@ if (args[0] === '--version') { console.log(kind + ' fake'); process.exit(0); }
 // claude 는 stream-json 입력(한 줄에 메시지 하나, 결과가 나올 때까지 입력이 열려 있음), codex 는 stdin 끝까지
 const streaming = args.includes('--input-format');
 let input = '', buf = '', msgs = [];
-const textOf = (l) => { try { return JSON.parse(l).message.content; } catch { return l; } };
+// 이미지 블록은 [image:형식 길이] 표식으로 바꿔 기록한다
+const textOf = (l) => { try { const c = JSON.parse(l).message.content; return Array.isArray(c) ? c.map((b) => (b.type === 'text' ? b.text : '[image:' + b.source.media_type + ' ' + b.source.data.length + ']')).join('\\n') : c; } catch { return l; } };
 process.stdin.on('data', (d) => {
   if (!streaming) { input += d; return; }
   buf += d; let i;
   while ((i = buf.indexOf('\\n')) >= 0) {
     const m = textOf(buf.slice(0, i)); buf = buf.slice(i + 1); msgs.push(m);
-    console.log(JSON.stringify({ type: 'user', message: { role: 'user', content: m } })); // --replay-user-messages
+    console.log(JSON.stringify({ type: 'user', isReplay: true, message: { role: 'user', content: m } })); // --replay-user-messages
     if (msgs.length === 1) { input = m; if (!/WAIT_MSG/.test(m)) run(); else setTimeout(() => { if (msgs.length === 1) run(); }, 4000); }
     else { input = msgs.join('\\n---\\n'); run(); }
   }

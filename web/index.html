@@ -115,6 +115,13 @@
   .rule { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 0; font-size: 12px; border-bottom: 1px dashed var(--line); }
   .rule .rt { color: var(--muted); } .rule code { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+  /* ───── 이미지 첨부 ───── */
+  .imgtray { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .imgtray:empty { display: none; }
+  .imgtray .thumb { position: relative; width: 64px; height: 48px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--bg); }
+  .imgtray .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .imgtray .thumb .x { position: absolute; top: 1px; right: 1px; padding: 0 5px; font-size: 12px; line-height: 16px; border-radius: 999px; background: var(--panel); }
+  .dfollow .imgtray { margin-top: 6px; }
   /* ───── 결과 확인 ───── */
   .checkrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 2px; font-size: 13px; }
   .checkrow .grow { flex: 1; }
@@ -477,6 +484,7 @@
       <textarea id="dFollowText" rows="2" maxlength="8000" placeholder="예) 버튼 색을 조금 더 진하게 하고, 실패 메시지는 한 줄로 줄여 주세요"></textarea>
       <button type="submit" class="primary" id="dFollowSend">보내기</button>
     </div>
+    <div class="imgtray" id="dFollowImgs"></div>
   </form>
   <div class="dfoot" id="dFoot"></div>
 </aside>
@@ -523,6 +531,7 @@
           <textarea id="cFree" rows="12" maxlength="8000" aria-label="작업 내용"></textarea>
         </div>
 
+        <div class="fld inline"><span class="lb">이미지</span><div class="imgtray" id="cImgs"></div></div>
         <label class="fld inline"><span class="lb">작업 이름</span>
           <input id="cName" maxlength="40" autocomplete="off" aria-label="작업 이름"></label>
       </div>
@@ -1088,6 +1097,7 @@ function paintFollow(a) {
         : '— 대화 기록이 없어, 지금까지의 지시와 최종 응답을 참고 자료로 넘겨 같은 브랜치에서 이어갑니다 (Ctrl+Enter)';
   $('dFollowSend').textContent = ACTIVE.has(a.status) || a.status === 'queued' ? '전달' : '보내기';
   $('dFollow').querySelector('label').firstChild.textContent = ACTIVE.has(a.status) ? '방향 바꾸기 / 메시지 ' : '추가 지시 ';
+  paintFollowImgs();
 }
 async function sendFollow(e) {
   e?.preventDefault();
@@ -1096,8 +1106,9 @@ async function sendFollow(e) {
   if (!a || !text) { $('dFollowText').focus(); return; }
   $('dFollowSend').disabled = true;
   try {
-    const r = await api(`/api/agents/${a.id}/message`, { method: 'POST', body: JSON.stringify({ text }) });
-    followDrafts.delete(a.id); $('dFollowText').value = '';
+    const imgs = followImages.get(a.id) ?? [];
+    const r = await api(`/api/agents/${a.id}/message`, { method: 'POST', body: JSON.stringify({ text, images: imgs.length ? imgs : undefined }) });
+    followDrafts.delete(a.id); $('dFollowText').value = ''; followImages.set(a.id, []); paintFollowImgs();
     toast({ live: '실행 중인 에이전트에게 전달했습니다', after: '지금 실행이 끝나면 이어서 전달합니다', start: '시작할 때 함께 전달합니다' }[r.delivery] ?? '추가 지시를 보냈습니다');
     drawerTab = 'overview'; drawerSig = '';
   } catch (err) { toast(err.message); }
@@ -1288,6 +1299,61 @@ async function doDiscard(a) {
   refresh();
 }
 
+// ── 이미지 첨부 (화면 캡처) ──
+const IMG_MAX = 4, IMG_BYTES = 5 * 1024 * 1024, IMG_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const readImage = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve({ type: file.type, name: file.name || 'clipboard.png', data: String(r.result).split(',')[1] });
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(file);
+});
+async function addImages(list, files, after) {
+  for (const f of files) {
+    if (!IMG_TYPES.includes(f.type)) { toast('PNG, JPEG, GIF, WebP 이미지만 붙일 수 있습니다.'); continue; }
+    if (f.size > IMG_BYTES) { toast('이미지 하나는 5MB 이하여야 합니다.'); continue; }
+    if (list.length >= IMG_MAX) { toast(`이미지는 ${IMG_MAX}개까지 붙일 수 있습니다.`); break; }
+    try { list.push(await readImage(f)); } catch (e) { toast(`이미지를 읽지 못했습니다: ${e.message}`); }
+  }
+  after();
+}
+const clipImages = (e) => [...(e.clipboardData?.items ?? [])].filter((it) => it.kind === 'file' && it.type.startsWith('image/')).map((it) => it.getAsFile()).filter(Boolean);
+/** 첨부 목록 그리기: 썸네일(× 로 빼기) + 파일 고르기 버튼. disabled 면 안내만 */
+function paintTray(box, list, after, disabled) {
+  const sig = disabled ? `x:${disabled}` : list.map((im) => im.data.length + im.name).join('|');
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  if (disabled) { box.replaceChildren(el('span', { class: 'meta' }, disabled)); return; }
+  const input = el('input', { type: 'file', accept: IMG_TYPES.join(','), multiple: true, hidden: true, onchange: (e) => { addImages(list, [...e.target.files], after); e.target.value = ''; } });
+  box.replaceChildren(...[
+    ...list.map((im, i) => el('span', { class: 'thumb', title: im.name },
+      el('img', { src: `data:${im.type};base64,${im.data}`, alt: im.name }),
+      el('button', { type: 'button', class: 'x', title: '첨부 빼기', 'aria-label': `${im.name} 첨부 빼기`, onclick: () => { list.splice(i, 1); after(); } }, '×'))),
+    list.length < IMG_MAX ? el('button', { type: 'button', class: 'btn-sm', onclick: () => input.click() }, list.length ? '+ 이미지' : '🖼 이미지 첨부') : null, input,
+    list.length ? null : el('span', { class: 'meta' }, '화면 캡처를 붙여 넣기(Ctrl+V) 하거나 끌어다 놓아도 됩니다'),
+  ].filter(Boolean)); // replaceChildren 은 null 을 글자로 넣는다
+}
+// 작성 창
+function paintCImgs() {
+  const d = curDraft(); if (!d) return;
+  d.images ??= [];
+  paintTray($('cImgs'), d.images, paintCImgs, draftModel(d)?.engine === 'codex' ? 'Codex 모델에는 이미지를 첨부할 수 없습니다' : null);
+}
+$('composer').addEventListener('paste', (e) => { const f = clipImages(e); if (!f.length || draftModel(curDraft())?.engine === 'codex') return; e.preventDefault(); addImages(curDraft().images ??= [], f, paintCImgs); });
+$('composer').addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.items ?? [])].some((it) => it.kind === 'file')) e.preventDefault(); });
+$('composer').addEventListener('drop', (e) => { const f = [...(e.dataTransfer?.files ?? [])].filter((x) => x.type.startsWith('image/')); if (!f.length) return; e.preventDefault(); addImages(curDraft().images ??= [], f, paintCImgs); });
+// 추가 지시 칸
+const followImages = new Map(); // agentId -> [image]
+function paintFollowImgs() {
+  const a = state?.agents.find((x) => x.id === followFor); if (!a) return;
+  if (!followImages.has(a.id)) followImages.set(a.id, []);
+  paintTray($('dFollowImgs'), followImages.get(a.id), paintFollowImgs, modelOfAgent(a)?.engine === 'codex' ? 'Codex 작업에는 이미지를 첨부할 수 없습니다' : null);
+}
+$('dFollowText').addEventListener('paste', (e) => {
+  const f = clipImages(e); const a = state?.agents.find((x) => x.id === followFor);
+  if (!f.length || !a || modelOfAgent(a)?.engine === 'codex') return;
+  e.preventDefault(); addImages(followImages.get(a.id) ?? [], f, paintFollowImgs);
+});
+
 // ── 결과 확인: 검증 명령, 미리보기(개발 서버) ──
 const VSTEP = { pending: '대기', running: '실행 중…', passed: '통과', failed: '실패', skipped: '건너뜀' };
 function verifyPill(a) {
@@ -1314,7 +1380,8 @@ function checksNodes(a) {
       v?.finishedAt ? el('span', { class: 'meta' }, `${hhmmss(v.finishedAt)}${v.reason === 'auto' ? ' · 자동' : ''}`) : null,
       el('span', { class: 'grow' }),
       running ? el('button', { type: 'button', class: 'btn-sm', onclick: () => checkAct(a, 'verify-cancel', '검증을 취소했습니다') }, '취소')
-        : el('button', { type: 'button', class: 'btn-sm', disabled: busy, title: busy ? '작업이 끝난 뒤 실행할 수 있습니다' : '', onclick: () => checkAct(a, 'verify', '검증을 시작했습니다') }, v ? '다시 검증' : '검증 실행')));
+        : el('button', { type: 'button', class: 'btn-sm', disabled: busy, title: busy ? '작업이 끝난 뒤 실행할 수 있습니다' : '', onclick: () => checkAct(a, 'verify', '검증을 시작했습니다') }, v ? '다시 검증' : '검증 실행'),
+      v?.status === 'failed' && !busy && canFollowUp(a) ? el('button', { type: 'button', class: 'btn-sm primary', title: '실패한 명령과 출력을 추가 지시 칸에 채웁니다. 확인한 뒤 보내세요.', onclick: () => fillFixFromVerify(a) }, '실패 고치기 지시…') : null));
     if (v) {
       for (const s of v.steps) {
         const head = el('span', {}, el('span', { class: `vst ${s.status}` }, VSTEP[s.status] ?? s.status), ' ', el('code', {}, `${s.dir ? `${s.dir}/ ` : ''}${s.cmd}`), s.ms != null ? el('span', { class: 'meta' }, ` ${fmtDur(s.ms)}${s.timedOut ? ' · 시간 초과' : ''}`) : null);
@@ -1340,6 +1407,20 @@ function checksNodes(a) {
     if (on) out.push(el('div', { class: 'hint' }, '에이전트에게 "미리보기 주소에서 확인해 줘"라고 지시하면 curl 로 이 주소를 확인할 수 있습니다. 머지·폐기하면 자동으로 꺼집니다.'));
   }
   return out;
+}
+
+/** 검증 실패 내용을 추가 지시 칸에 채운다 (보내기 전에 사람이 확인·수정) */
+function fillFixFromVerify(a) {
+  const fence = '```';
+  const bad = a.verify.steps.filter((s) => s.status === 'failed');
+  const lines = ['오피스가 작업 폴더에서 실행한 검증이 실패했습니다. 원인을 찾아 고친 뒤, 같은 명령을 다시 실행해 통과하는지 확인하세요. 검증 명령 자체를 바꾸거나 테스트를 지워서 통과시키지 마세요.', ''];
+  for (const s of bad) {
+    lines.push(`### ${s.dir ? `${s.dir}/ 에서 ` : ''}${s.cmd} (종료 코드 ${s.code}${s.timedOut ? ', 시간 초과' : ''})`, fence, (s.tail ?? '').slice(-2500), fence, '');
+  }
+  const text = lines.join('\n').trim();
+  $('dFollowText').value = text; followDrafts.set(a.id, text);
+  $('dFollowText').focus(); $('dFollowText').scrollIntoView({ block: 'center' });
+  toast('실패 내용을 추가 지시 칸에 채웠습니다. 확인한 뒤 보내세요.');
 }
 
 // ── 승인 규칙 ──
@@ -1909,7 +1990,7 @@ const curDraft = () => comp.drafts[comp.cur];
 function saveDrafts() {
   if (comp.parent) return; // 이어서 지시는 저장하지 않는다
   const empty = comp.drafts.every((d) => !composeTask(d) && !d.name);
-  store.set('drafts', empty ? '' : JSON.stringify({ drafts: comp.drafts, cur: comp.cur }));
+  store.set('drafts', empty ? '' : JSON.stringify({ drafts: comp.drafts.map(({ images, ...d }) => d), cur: comp.cur })); // 이미지는 크기가 커서 저장하지 않는다
 }
 function loadDrafts() {
   try { const v = JSON.parse(store.get('drafts', '') || 'null'); if (v?.drafts?.length) return v; } catch { /* 깨진 초안은 버린다 */ }
@@ -2071,6 +2152,7 @@ function paintTabs() {
 }
 
 function paintSide() {
+  paintCImgs();
   if (!comp.drafts.length) return;
   const d = curDraft();
   const task = composeTask(d);
@@ -2198,12 +2280,12 @@ $('cForm').addEventListener('submit', async (ev) => {
   try {
     if (comp.parent) {
       const d = curDraft();
-      last = await api(`/api/agents/${comp.parent.id}/continue`, { method: 'POST', body: JSON.stringify({ role: d.role, model: draftModel(d)?.id, name: d.name.trim() || autoName(d), task: composeTask(d), commit: comp.uncommitted.length > 0 }) });
+      last = await api(`/api/agents/${comp.parent.id}/continue`, { method: 'POST', body: JSON.stringify({ role: d.role, model: draftModel(d)?.id, name: d.name.trim() || autoName(d), task: composeTask(d), commit: comp.uncommitted.length > 0, images: d.images?.length ? d.images : undefined }) });
       started = 1;
     } else {
       while (comp.drafts.length) {
         const d = comp.drafts[0];
-        last = await api('/api/agents', { method: 'POST', body: JSON.stringify({ role: d.role, model: draftModel(d)?.id, project: state.projects.length > 1 ? d.project : undefined, name: d.name.trim() || autoName(d), task: composeTask(d) }) });
+        last = await api('/api/agents', { method: 'POST', body: JSON.stringify({ role: d.role, model: draftModel(d)?.id, project: state.projects.length > 1 ? d.project : undefined, name: d.name.trim() || autoName(d), task: composeTask(d), images: d.images?.length ? d.images : undefined }) });
         started++; comp.drafts.shift();
       }
     }

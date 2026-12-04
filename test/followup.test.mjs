@@ -193,3 +193,29 @@ test('비용 상한은 기본으로 없다 (--max-budget-usd 를 넘기지 않�
   assert.equal(loadConfig({ OFFICE_MAX_BUDGET_USD: '3' }).maxBudgetUsd, 3);
   assert.equal(loadConfig({}).maxBudgetUsd, 0);
 });
+
+test('이미지 첨부: 작업 지시와 추가 지시에 image 블록으로 전달하고, Codex 와 잘못된 형식은 거부한다', async () => {
+  const png = { type: 'image/png', name: 'bug.png', data: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64') };
+  const start = calls().length;
+  const r = await api('/api/agents', { method: 'POST', body: { role: 'developer', model: 'cl', task: '화면이 깨집니다 (캡처 첨부)', images: [png] } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  await finished(r.data.id);
+  const c1 = calls()[start];
+  assert.match(c1.input, /화면이 깨집니다[\s\S]*\[image:image\/png \d+\]/);
+  assert.equal((await agentOf(r.data.id)).pending_images, 0, '보낸 뒤에는 대기 중인 첨부가 없다');
+
+  await api(`/api/agents/${r.data.id}/message`, { method: 'POST', body: { text: '이 캡처도 보세요', images: [png, png] } });
+  await finished(r.data.id);
+  const c2 = calls()[start + 1];
+  assert.ok(c2.args.includes('--resume'));
+  assert.equal((c2.input.match(/\[image:image\/png/g) ?? []).length, 2);
+
+  const cx = await api('/api/agents', { method: 'POST', body: { role: 'developer', model: 'cx', task: 'x', images: [png] } });
+  assert.equal(cx.status, 400);
+  assert.match(cx.data.error, /Codex/);
+  const bad = await api('/api/agents', { method: 'POST', body: { role: 'developer', model: 'cl', task: 'x', images: [{ type: 'text/html', data: 'PGI+' }] } });
+  assert.equal(bad.status, 400);
+  assert.match(bad.data.error, /PNG/);
+  const many = await api('/api/agents', { method: 'POST', body: { role: 'developer', model: 'cl', task: 'x', images: [png, png, png, png, png] } });
+  assert.equal(many.status, 400);
+});

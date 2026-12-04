@@ -13,7 +13,7 @@ import { createGuidelines, POLICY_FACTS, repoInstructionFiles } from './guidelin
 import { createOpener } from './open.mjs';
 import { createChecks } from './checks.mjs';
 
-const MAX_BODY = 1024 * 1024;
+const MAX_BODY = 24 * 1024 * 1024; // 이미지 첨부(최대 4개 × 5MB, base64)를 받을 수 있게
 
 export async function startServer(config) {
   const db = openDb(config.dataDir);
@@ -169,7 +169,7 @@ export async function startServer(config) {
       maxBudgetUsd: config.maxBudgetUsd,
       now: Date.now(),
       roles: Object.fromEntries(Object.entries(config.roles).map(([k, v]) => [k, { label: v.label, description: v.description, bash: v.bash, writePaths: v.writePaths ?? null, prompt: v.prompt }])),
-      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, guidelines: gl, early_msgs, verify: vf, ...a }) => ({ ...a, verify: (() => { try { return JSON.parse(vf ?? 'null'); } catch { return null; } })(), can_verify: checks.hasVerify(a), can_preview: checks.hasDev(a), previews: checks.previewOf(a.id), applied_guidelines: (() => { try { return JSON.parse(gl ?? 'null'); } catch { return null; } })(), has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
+      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, guidelines: gl, early_msgs, verify: vf, attachments, ...a }) => ({ ...a, pending_images: (() => { try { return (JSON.parse(attachments ?? '[]') ?? []).length; } catch { return 0; } })(), verify: (() => { try { return JSON.parse(vf ?? 'null'); } catch { return null; } })(), can_verify: checks.hasVerify(a), can_preview: checks.hasDev(a), previews: checks.previewOf(a.id), applied_guidelines: (() => { try { return JSON.parse(gl ?? 'null'); } catch { return null; } })(), has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
       approvals: db.listPendingApprovals(),
       rules: rules.list(),
       guidelines: guidelines.list(), guidelineTotals: guidelines.totals(),
@@ -190,7 +190,7 @@ export async function startServer(config) {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
-          'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         });
         return res.end(html);
       }
@@ -222,16 +222,16 @@ export async function startServer(config) {
       }
       if (req.method === 'POST' && url.pathname === '/api/agents') {
         const b = await readBody(req);
-        return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, project: b.project, model: b.model || null }));
+        return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, project: b.project, model: b.model || null, images: b.images ?? null }));
       }
       if (req.method === 'POST' && (m0 = /^\/api\/agents\/([\w-]+)\/continue$/.exec(url.pathname))) {
         const b = await readBody(req);
-        return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, parentId: m0[1], commit: b.commit === true, model: b.model || null }));
+        return json(res, 201, await runner.startAgent({ role: b.role, task: b.task, name: b.name, parentId: m0[1], commit: b.commit === true, model: b.model || null, images: b.images ?? null }));
       }
 
       if (req.method === 'POST' && (m0 = /^\/api\/agents\/([\w-]+)\/message$/.exec(url.pathname))) {
         const b = await readBody(req);
-        return json(res, 200, await runner.sendMessage(m0[1], b.text));
+        return json(res, 200, await runner.sendMessage(m0[1], b.text, b.images ?? null));
       }
 
       let m;
