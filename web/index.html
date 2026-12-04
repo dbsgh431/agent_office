@@ -2002,7 +2002,7 @@ function paintSide() {
   if (n === 1) st.append(el('div', { class: 'big' + (now ? '' : ' q') }, now ? '바로 시작합니다' : `대기열 ${queued + 1}번째로 들어갑니다`));
   else st.append(el('div', { class: 'big' + (later ? ' q' : '') }, `${n}개 작업 — 바로 시작 ${now}개${later ? ` · 대기 ${later}개` : ''}`));
   const dm = draftModel(d);
-  st.append(el('div', { class: 'meta' }, `실행 중 ${running}/${state.maxAgents} · 대기 ${queued} · ${dm?.label ?? 'Claude'} · ${dm?.engine === 'codex' ? '비용 상한 없음(Codex)' : `작업당 비용 상한 $${state.maxBudgetUsd}`}`));
+  st.append(el('div', { class: 'meta' }, `실행 중 ${running}/${state.maxAgents} · 대기 ${queued} · ${dm?.label ?? 'Claude'} · ${dm?.engine !== 'codex' && state.maxBudgetUsd > 0 ? `작업당 비용 상한 $${state.maxBudgetUsd}` : '비용 상한 없음'}`));
   // 지시 점검 (막지는 않고 알려만 준다)
   const all = [d.goal, d.detail, d.done, d.ref, d.free].join('\n');
   const checks = [];

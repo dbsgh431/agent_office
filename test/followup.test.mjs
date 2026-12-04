@@ -237,3 +237,11 @@ test('지침 게시판: 첫 지시에 붙고, 이어서 지시하면 바뀐 지�
   const del = await api(`/api/guidelines/${g1.data.id}`, { method: 'DELETE' });
   assert.equal(del.status, 200);
 });
+
+test('비용 상한은 기본으로 없다 (--max-budget-usd 를 넘기지 않음)', () => {
+  const c = calls().find((x) => x.kind === 'claude');
+  assert.ok(c, 'claude 실행 기록이 있어야 한다');
+  assert.ok(!c.args.includes('--max-budget-usd'), c.args.join(' '));
+  assert.equal(loadConfig({ OFFICE_MAX_BUDGET_USD: '3' }).maxBudgetUsd, 3);
+  assert.equal(loadConfig({}).maxBudgetUsd, 0);
+});

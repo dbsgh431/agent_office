@@ -369,7 +369,7 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
         // --replay-user-messages: 보낸 메시지를 claude 가 실제로 받아들이면 되돌려 준다(언제 입력을 닫아도 되는지 판단용)
         '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages',
         '--settings', writeSettings(id),
-        '--max-budget-usd', String(config.maxBudgetUsd),
+        ...(config.maxBudgetUsd > 0 ? ['--max-budget-usd', String(config.maxBudgetUsd)] : []),
         // 대화 기록을 남겨 두어야 추가 지시에서 --resume 으로 이어갈 수 있다 (기록은 작업 폴더 기준으로 저장됨)
         ...(resumeId ? ['--resume', resumeId] : []),
         ...(choice.model ? ['--model', choice.model] : []),

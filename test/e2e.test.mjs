@@ -48,7 +48,7 @@ before(async () => {
   process.env.SECRET_TEST_VAR = 'should-not-leak';
   const config = loadConfig({
     OFFICE_REPO: repo, OFFICE_DATA: path.join(tmp, 'data'), PORT: '0',
-    OFFICE_CLAUDE_BIN: FAKE, OFFICE_APPROVAL_TIMEOUT_MS: '30000', OFFICE_MAX_AGENTS: '2',
+    OFFICE_CLAUDE_BIN: FAKE, OFFICE_APPROVAL_TIMEOUT_MS: '30000', OFFICE_MAX_AGENTS: '2', OFFICE_MAX_BUDGET_USD: '2',
   });
   app = await startServer(config);
 });

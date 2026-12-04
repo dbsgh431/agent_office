@@ -152,7 +152,7 @@
 
 - 셸 전체 권한 역할(`bash: "full"`, 예: 개발자)에서만 고를 수 있습니다.
 - Codex 에이전트는 커밋하지 않고 파일만 바꿉니다. 머지할 때 오피스가 "커밋하고 진행"으로 커밋합니다.
-- 작업당 비용 상한(`OFFICE_MAX_BUDGET_USD`)이 적용되지 않고, 비용 대신 토큰 수가 기록됩니다.
+- 작업당 비용 상한(`OFFICE_MAX_BUDGET_USD`, 설정한 경우)이 적용되지 않고, 비용 대신 토큰 수가 기록됩니다.
 - 설치: `npm i -g @openai/codex` 후 터미널에서 `codex` 를 한 번 실행해 로그인하세요. Windows 에서 Codex 샌드박스가 실제로 작업 폴더 밖 쓰기를 막는지는 설치한 버전에서 한 번 확인하는 것이 좋습니다.
 
 ### 충돌 예상 경고
@@ -197,7 +197,7 @@ node server/index.mjs
 | `PORT` | `4317` | 대시보드 포트 |
 | `OFFICE_DATA` | `./data` | SQLite, worktree, 에이전트별 설정이 저장되는 곳 |
 | `OFFICE_MAX_AGENTS` | `3` | 동시 실행 상한 (넘치는 작업은 대기열에서 순서대로 시작) |
-| `OFFICE_MAX_BUDGET_USD` | `2` | 에이전트 1개당 비용 상한 (`claude --max-budget-usd`) |
+| `OFFICE_MAX_BUDGET_USD` | 없음 | 실행 1회당 비용 상한 (`claude --max-budget-usd`). 비워 두거나 `0` 이면 상한 없음. 구독 계정이면 비용은 추정치이고 실제 청구는 없습니다 |
 | `OFFICE_APPROVAL_TIMEOUT_MS` | `600000` | 승인 대기 시간. 넘기면 자동 거부 |
 | `OFFICE_CLAUDE_BIN` | `claude` | claude 실행 파일 경로 (PATH 에 없을 때) |
 | `OFFICE_CODEX_BIN` | `codex` | codex 실행 파일 경로 (설정에 Codex 모델이 있을 때) |

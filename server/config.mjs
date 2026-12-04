@@ -24,7 +24,8 @@ export function loadConfig(overrides = {}) {
     claudeBin: env.OFFICE_CLAUDE_BIN || 'claude',
     codexBin: env.OFFICE_CODEX_BIN || 'codex',
     maxAgents: Number(env.OFFICE_MAX_AGENTS ?? 3),
-    maxBudgetUsd: Number(env.OFFICE_MAX_BUDGET_USD ?? 2),
+    // 작업(실행 1회)당 비용 상한. 기본은 없음(0) — 구독 계정이면 실제 청구가 없고, 사용량 한도는 계정이 관리한다
+    maxBudgetUsd: Math.max(0, Number(env.OFFICE_MAX_BUDGET_USD ?? 0) || 0),
     openDryRun: env.OFFICE_OPEN_DRY_RUN === '1', // 테스트용: 폴더 열기를 실제로 실행하지 않고 명령만 돌려줌
     approvalTimeoutMs: Number(env.OFFICE_APPROVAL_TIMEOUT_MS ?? 10 * 60 * 1000),
     roles,
