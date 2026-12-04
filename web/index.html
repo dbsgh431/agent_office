@@ -115,6 +115,36 @@
   .rule { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 0; font-size: 12px; border-bottom: 1px dashed var(--line); }
   .rule .rt { color: var(--muted); } .rule code { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+  /* ───── 지침 게시판 ───── */
+  .toolbar.guide > :not(.seg) { display: none; } /* 검색·필터는 작업 목록용 */
+  .guide { display: grid; gap: 14px; max-width: 980px; }
+  .guide h3 { margin: 0 0 4px; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .guide h3 .grow { flex: 1; }
+  .guide section { border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .gbar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 6px 0 2px; }
+  .gbar i { display: block; height: 100%; background: var(--accent); }
+  .gbar.over i { background: var(--bad); }
+  .gcard { border-top: 1px dashed var(--line); padding: 8px 0; display: grid; gap: 4px; }
+  .gcard:first-of-type { border-top: 0; }
+  .gcard.off { opacity: .55; }
+  .gcard .ghead { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .gcard .ghead b { font-size: 14px; }
+  .gcard .ghead .grow { flex: 1; }
+  .gcard pre, .guide pre { margin: 0; padding: 8px; background: var(--bg); border-radius: 6px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
+  .gchip { font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .gchip.all { color: var(--accent); border-color: var(--accent); }
+  .gform { display: grid; gap: 8px; border: 1px solid var(--accent); border-radius: 8px; padding: 10px; margin: 8px 0; }
+  .gform input[type=text], .gform textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }
+  .gform textarea { min-height: 140px; font: 13px/1.5 var(--mono); }
+  .gform .gscope { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; align-items: center; }
+  .gform .gscope span.lb { color: var(--muted); min-width: 64px; }
+  .gform .btns { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
+  .gform .btns .grow { flex: 1; }
+  .gpol { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 13px; margin: 6px 0 0; }
+  .gpol .deny { color: var(--bad); font-weight: 600; } .gpol .ask { color: var(--warn); font-weight: 600; }
+  .gprev { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
+  .guide details { margin-top: 6px; } .guide details summary { cursor: pointer; font-size: 13px; }
+
   /* ───── 활동 로그 ───── */
   .logbar { display: flex; flex-wrap: wrap; gap: 4px; margin: -2px 0 8px; }
   .logbar button { font-size: 12px; padding: 1px 10px; border-radius: 999px; color: var(--muted); }
@@ -377,6 +407,7 @@
   <div class="seg" role="tablist" aria-label="화면">
     <button type="button" role="tab" id="tabOffice" aria-selected="true">오피스</button>
     <button type="button" role="tab" id="tabBoard" aria-selected="false">보드 <small>(목록)</small></button>
+    <button type="button" role="tab" id="tabGuide" aria-selected="false" title="에이전트 공통 지침과 승인 규칙">지침</button>
   </div>
   <label class="search"><input id="q" type="search" placeholder="작업 검색 — 이름, 지시 내용, 브랜치" aria-label="작업 검색" autocomplete="off"><kbd>/</kbd></label>
   <select id="fStatus" aria-label="상태 필터">
@@ -404,6 +435,7 @@
       <div class="olegend" id="olegend"></div>
     </div>
     <div class="stage" id="viewBoard" hidden><div class="board" id="board"></div></div>
+    <div class="stage" id="viewGuide" hidden><div class="guide" id="guide"></div></div>
   </div>
   <div class="right">
     <section class="panel" id="apPanel">
@@ -808,6 +840,7 @@ function render() {
   renderLog();
   renderBoard();
   if (view === 'office') renderOffice();
+  renderGuide();
   renderDrawer();
 }
 
@@ -1130,6 +1163,12 @@ function overviewNodes(a) {
   if (needsReview(a)) nodes.push(el('div', { class: 'reviewhint' }, '작업이 끝났습니다. "변경 내용" 탭에서 diff 를 확인한 뒤 아래에서 머지하거나 폐기하세요.'));
   nodes.push(dl);
   if (a.worktree) nodes.push(folderRow(a));
+  const gl = a.applied_guidelines;
+  if (Array.isArray(gl)) {
+    nodes.push(el('details', { class: 'applied' }, el('summary', {}, `적용된 지침 ${gl.length}개${gl.length ? ` — ${gl.map((g) => g.title).join(', ')}` : ''}`),
+      ...(gl.length ? gl.map((g) => el('div', {}, el('div', { class: 'dsec' }, g.title), el('div', { class: 'block' }, g.body))) : [el('div', { class: 'hint' }, '이 작업에는 붙은 지침이 없었습니다.')]),
+      el('div', { class: 'hint' }, '작업을 시작(또는 이어서 지시)할 때의 내용 그대로입니다.')));
+  }
   const convo = convoNodes(a);
   if (convo.length) {
     nodes.push(...convo);
@@ -1271,13 +1310,169 @@ setInterval(() => {
 // ── 보기 전환 ──
 function setView(v) {
   view = v; store.set('view', v);
-  $('viewBoard').hidden = v !== 'board'; $('viewOffice').hidden = v !== 'office';
-  $('tabBoard').setAttribute('aria-selected', String(v === 'board')); $('tabOffice').setAttribute('aria-selected', String(v === 'office'));
+  $('viewBoard').hidden = v !== 'board'; $('viewOffice').hidden = v !== 'office'; $('viewGuide').hidden = v !== 'guide';
+  $('tabBoard').setAttribute('aria-selected', String(v === 'board')); $('tabOffice').setAttribute('aria-selected', String(v === 'office')); $('tabGuide').setAttribute('aria-selected', String(v === 'guide'));
+  document.querySelector('.toolbar').classList.toggle('guide', v === 'guide');
   hideCard();
-  if (state) { boardSig = ''; renderBoard(); if (v === 'office') renderOffice(); }
+  if (state) { boardSig = ''; guideSig = ''; renderBoard(); if (v === 'office') renderOffice(); renderGuide(); }
 }
 $('tabBoard').addEventListener('click', () => setView('board'));
+$('tabGuide').addEventListener('click', () => setView('guide'));
 $('tabOffice').addEventListener('click', () => setView('office'));
+
+// ───────────────────────── 지침 게시판 ─────────────────────────
+// 지침은 에이전트 지시문에 붙는 "글"이다. 실제로 막는 것은 정책 엔진뿐이라, 그 목록을 함께 보여 준다.
+let guideRef = null, guideSig = '', guideEdit = null; // guideEdit: null | { id|null, title, body, enabled, projects:Set, roles:Set }
+let guidePrev = { project: store.get('gpProject', ''), role: store.get('gpRole', 'developer'), model: '', data: null, open: false };
+
+function scopeChips(g) {
+  const p = g.scope?.projects ?? [], r = g.scope?.roles ?? [];
+  if (!p.length && !r.length) return [el('span', { class: 'gchip all' }, '모든 작업')];
+  return [
+    ...p.map((id) => el('span', { class: 'gchip', title: '프로젝트' }, `📁 ${state.projects.find((x) => x.id === id)?.name ?? id}`)),
+    ...r.map((id) => el('span', { class: 'gchip', title: '역할' }, `👤 ${state.roles[id]?.label ?? id}`)),
+  ];
+}
+async function guideApi(path, method, body) {
+  try { await api(path, { method, body: body ? JSON.stringify(body) : undefined }); return true; } catch (e) { toast(e.message); return false; }
+}
+function startGuideEdit(g) {
+  guideEdit = g
+    ? { id: g.id, title: g.title, body: g.body, enabled: g.enabled, projects: new Set(g.scope?.projects ?? []), roles: new Set(g.scope?.roles ?? []), fromConfig: g.fromConfig }
+    : { id: null, title: '', body: '', enabled: true, projects: new Set(), roles: new Set() };
+  guideSig = ''; renderGuide();
+  setTimeout(() => $('gTitle')?.focus(), 0);
+}
+async function saveGuide() {
+  const e = guideEdit; if (!e) return;
+  e.title = $('gTitle').value; e.body = $('gBody').value; e.enabled = $('gEnabled').checked;
+  const body = { title: e.title, body: e.body, enabled: e.enabled, scope: { projects: [...e.projects], roles: [...e.roles] } };
+  const ok = await guideApi(e.id ? `/api/guidelines/${e.id}` : '/api/guidelines', e.id ? 'PUT' : 'POST', body);
+  if (ok) { guideEdit = null; guideSig = ''; toast('지침을 저장했습니다. 다음에 시작하는 작업부터 적용됩니다.'); refresh(); }
+}
+function guideForm() {
+  const e = guideEdit;
+  const keep = () => { e.title = $('gTitle').value; e.body = $('gBody').value; e.enabled = $('gEnabled').checked; };
+  const box = (set, id, label) => el('label', {}, el('input', { type: 'checkbox', ...(set.has(id) ? { checked: true } : {}), onchange: (ev) => { keep(); ev.target.checked ? set.add(id) : set.delete(id); guideSig = ''; renderGuide(); } }), ` ${label}`);
+  const title = el('input', { type: 'text', id: 'gTitle', maxlength: '80', placeholder: '제목 — 예) 커밋 메시지 규칙', 'aria-label': '지침 제목' }); title.value = e.title;
+  const body = el('textarea', { id: 'gBody', maxlength: '4000', placeholder: '에이전트에게 줄 지침을 적습니다. 짧고 구체적일수록 잘 지킵니다.\n예)\n- 커밋 메시지는 한국어로, 첫 줄은 50자 이내\n- 최종 응답 끝에 "확인한 것 / 확인 못 한 것"을 나눠 적기', 'aria-label': '지침 내용' }); body.value = e.body;
+  const count = el('span', { class: 'hint' }, `${e.body.length} / 4000자`);
+  body.addEventListener('input', () => { count.textContent = `${body.value.length} / 4000자`; });
+  body.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); saveGuide(); } });
+  const enabled = el('input', { type: 'checkbox', id: 'gEnabled', ...(e.enabled ? { checked: true } : {}) });
+  const nothing = !e.projects.size && !e.roles.size;
+  return el('div', { class: 'gform' },
+    title, body,
+    el('div', { class: 'gscope' }, el('span', { class: 'lb' }, '프로젝트'), ...state.projects.map((p) => box(e.projects, p.id, p.name))),
+    el('div', { class: 'gscope' }, el('span', { class: 'lb' }, '역할'), ...Object.entries(state.roles).map(([k, v]) => box(e.roles, k, v.label))),
+    el('div', { class: 'hint' }, nothing ? '아무것도 고르지 않으면 모든 작업에 붙습니다.' : '고른 프로젝트·역할에 모두 해당하는 작업에만 붙습니다. (같은 줄 안에서는 하나만 맞으면 됩니다)'),
+    e.fromConfig ? el('div', { class: 'hint' }, '설정 파일(office.config.json)의 promptHeader 에서 옮겨 온 글입니다. 설정 파일의 문장을 바꾸면 이 글도 그 내용으로 바뀝니다.') : null,
+    el('div', { class: 'btns' }, el('label', {}, enabled, ' 켜기'), count, el('span', { class: 'grow' }),
+      el('button', { type: 'button', onclick: () => { guideEdit = null; guideSig = ''; renderGuide(); } }, '취소'),
+      el('button', { type: 'button', class: 'primary', onclick: saveGuide }, e.id ? '저장 (Ctrl+Enter)' : '추가 (Ctrl+Enter)')));
+}
+function guideCard(g, i, n) {
+  const move = (dir) => guideApi(`/api/guidelines/${g.id}/move`, 'POST', { dir }).then(refresh);
+  return el('div', { class: 'gcard' + (g.enabled ? '' : ' off') },
+    el('div', { class: 'ghead' }, el('b', {}, g.title), ...scopeChips(g),
+      g.fromConfig ? el('span', { class: 'gchip', title: 'office.config.json 의 promptHeader 에서 옮겨 옴' }, '설정 파일') : null,
+      g.enabled ? null : el('span', { class: 'gchip' }, '꺼짐'),
+      el('span', { class: 'grow' }),
+      el('button', { type: 'button', class: 'btn-sm', title: '위로', 'aria-label': '위로', disabled: i === 0, onclick: () => move(-1) }, '↑'),
+      el('button', { type: 'button', class: 'btn-sm', title: '아래로', 'aria-label': '아래로', disabled: i === n - 1, onclick: () => move(1) }, '↓'),
+      el('button', { type: 'button', class: 'btn-sm', onclick: () => guideApi(`/api/guidelines/${g.id}`, 'PUT', { enabled: !g.enabled }).then(refresh) }, g.enabled ? '끄기' : '켜기'),
+      el('button', { type: 'button', class: 'btn-sm', onclick: () => startGuideEdit(g) }, '편집'),
+      el('button', { type: 'button', class: 'btn-sm danger', onclick: async () => { if (confirm(`「${g.title}」 지침을 삭제할까요?`)) { await guideApi(`/api/guidelines/${g.id}`, 'DELETE'); refresh(); } } }, '삭제')),
+    el('pre', {}, g.body));
+}
+async function loadPreview() {
+  const p = guidePrev;
+  try {
+    p.data = await api(`/api/guidelines/preview?project=${encodeURIComponent(p.project)}&role=${encodeURIComponent(p.role)}&model=${encodeURIComponent(p.model)}`);
+  } catch (e) { p.data = { error: e.message }; }
+  guideSig = ''; renderGuide();
+}
+function previewSection() {
+  const p = guidePrev;
+  if (!state.projects.some((x) => x.id === p.project)) p.project = state.projects[0]?.id ?? '';
+  if (!state.roles[p.role]) p.role = Object.keys(state.roles)[0];
+  const sel = (key, opts, label) => {
+    const s = el('select', { 'aria-label': label, onchange: (ev) => { p[key] = ev.target.value; store.set(key === 'project' ? 'gpProject' : 'gpRole', ev.target.value); if (p.open) loadPreview(); } },
+      ...opts.map(([v, t]) => el('option', { value: v, ...(v === p[key] ? { selected: true } : {}) }, t)));
+    return s;
+  };
+  const models = [['', '모델: 기본값'], ...state.models.map((m) => [m.id, m.label])];
+  const kids = [
+    el('h3', {}, '에이전트가 받는 지시 미리보기'),
+    el('div', { class: 'hint' }, '작업 내용 앞에 붙는 부분입니다: 역할 지시문 → (Codex 주의사항) → 작업 공간 구성 → 공통 지침 → 프로젝트 지침. 이 밖에 Claude 는 저장소의 CLAUDE.md, Codex 는 AGENTS.md 를 스스로 읽습니다.'),
+    el('div', { class: 'gprev' },
+      state.projects.length > 1 ? sel('project', state.projects.map((x) => [x.id, x.name]), '프로젝트') : null,
+      sel('role', Object.entries(state.roles).map(([k, v]) => [k, v.label]), '역할'),
+      sel('model', models, '모델'),
+      el('button', { type: 'button', class: 'btn-sm', onclick: () => { p.open = !p.open; if (p.open) loadPreview(); else { guideSig = ''; renderGuide(); } } }, p.open ? '닫기' : '미리보기')),
+  ];
+  if (p.open && p.data) {
+    if (p.data.error) kids.push(el('div', { class: 'block err' }, p.data.error));
+    else kids.push(el('div', { class: 'hint' }, `붙는 지침 ${p.data.picked.length}개 · 공통 부분 ${p.data.chars.toLocaleString()}자`), el('pre', {}, p.data.text));
+  }
+  return el('section', {}, ...kids);
+}
+function referenceSection() {
+  const kids = [el('h3', {}, '정책으로 강제되는 것', el('span', { class: 'gchip' }, '지침에 안 써도 지켜짐'))];
+  if (!guideRef) { kids.push(el('div', { class: 'empty' }, '불러오는 중…')); return el('section', {}, ...kids); }
+  kids.push(el('div', { class: 'hint' }, '아래는 결재함(승인 정책)이 실제로 막거나 승인을 묻는 것입니다. 지침은 글일 뿐이라 어겨도 막히지 않으니, 꼭 지켜야 하는 것은 여기에 있는지 확인하세요. Codex 에이전트는 결재함 대신 Codex 샌드박스가 적용됩니다.'),
+    el('div', { class: 'gpol' }, ...guideRef.policy.flatMap((f) => [el('span', { class: f.how }, f.how === 'deny' ? '막음' : '승인 필요'), el('span', {}, f.what)])));
+  return el('section', {}, ...kids);
+}
+function filesSection() {
+  const kids = [el('h3', {}, '저장소의 지시 파일', el('span', { class: 'gchip' }, '읽기 전용'))];
+  const files = guideRef?.files ?? [];
+  if (!files.length) kids.push(el('div', { class: 'hint' }, guideRef ? '작업 저장소에 CLAUDE.md / AGENTS.md 가 없습니다. 폴더 구조·빌드 방법 같은 코드베이스 지식은 저장소에 CLAUDE.md(Claude 용)·AGENTS.md(Codex 용)로 두면, 에이전트가 작업 폴더에서 스스로 읽고 git 으로 함께 관리됩니다.' : '불러오는 중…'));
+  for (const f of files) {
+    const pj = state.projects.find((x) => x.id === f.project);
+    kids.push(el('details', {}, el('summary', {}, `${state.projects.length > 1 ? `${pj?.name ?? f.project} · ` : ''}${f.dir ? `${f.dir}/` : ''}${f.file} — ${f.reader} 가 읽음${f.truncated ? ' (앞부분만 표시)' : ''}`), el('pre', {}, f.text)));
+  }
+  kids.push(el('h3', { style: 'margin-top:12px' }, '역할 지시문', el('span', { class: 'gchip' }, 'config/roles.json')));
+  kids.push(el('div', { class: 'hint' }, '역할마다 맨 앞에 붙는 지시문입니다. 바꾸려면 config/roles.json 을 고치고 서버를 다시 시작하세요.'));
+  for (const [k, v] of Object.entries(state.roles)) kids.push(el('details', {}, el('summary', {}, v.label), el('pre', {}, v.prompt)));
+  return el('section', {}, ...kids);
+}
+function rulesSection() {
+  const kids = [el('h3', {}, '승인 규칙', el('span', { class: 'count' }, String(state.rules.length)))];
+  kids.push(el('div', { class: 'hint' }, '지시문이 아니라 "다음부터 묻지 않고 허용"하는 목록입니다. 결재함에서 "항상 허용…"으로 추가됩니다. 정책이 막는 명령은 규칙으로도 풀리지 않습니다.'));
+  if (!state.rules.length) kids.push(el('div', { class: 'empty' }, '저장된 승인 규칙이 없습니다.'));
+  for (const r of state.rules) kids.push(el('div', { class: 'rule' }, el('span', { class: 'rt' }, r.tool), el('code', { title: r.value }, r.value + (r.kind === 'prefix' ? ' …' : '')), el('button', { class: 'btn-sm danger', type: 'button', onclick: () => delRule(r) }, '삭제')));
+  return el('section', {}, ...kids);
+}
+let guideRefLoading = false, guideListSeen = '';
+function renderGuide() {
+  if (view !== 'guide' || !state) return;
+  if (!guideRef && !guideRefLoading) {
+    guideRefLoading = true;
+    api('/api/guidelines/reference').then((r) => { guideRef = r; guideSig = ''; renderGuide(); }).catch((e) => toast(e.message)).finally(() => { guideRefLoading = false; });
+  }
+  // 지침이 바뀌면 열려 있는 미리보기도 새로 받는다
+  const listNow = JSON.stringify(state.guidelines);
+  if (guidePrev.open && guideListSeen && guideListSeen !== listNow) { guideListSeen = listNow; loadPreview(); return; }
+  guideListSeen = listNow;
+  // 쓰는 중에는 실시간 갱신으로 다시 그리지 않는다 (입력 내용 보존). 체크박스·취소 등은 guideSig 를 비우고 부른다
+  if (guideEdit && guideSig) return;
+  const sig = JSON.stringify([listNow, state.rules, Boolean(guideRef), guideEdit ? (guideEdit.id ?? 'new') : '', guidePrev.open, guidePrev.data]);
+  if (sig === guideSig) return;
+  guideSig = sig;
+  const t = state.guidelineTotals, list = state.guidelines;
+  const pct = Math.min(100, Math.round((t.enabled / t.total) * 100));
+  const board = el('section', {},
+    el('h3', {}, '지침 게시판', el('span', { class: 'count' }, String(list.filter((g) => g.enabled).length)), el('span', { class: 'grow' }),
+      guideEdit ? null : el('button', { type: 'button', class: 'primary btn-sm', onclick: () => startGuideEdit(null) }, '+ 새 지침')),
+    el('div', { class: 'hint' }, '모든 작업(또는 고른 프로젝트·역할)의 지시문에 붙는 공통 규칙입니다. 저장하면 다음에 시작하는 작업부터 적용되고, 진행 중인 작업에는 추가 지시할 때 바뀐 부분만 전달됩니다. 순서대로 붙습니다.'),
+    el('div', { class: 'gbar' + (t.enabled > t.total ? ' over' : ''), title: `켜진 지침 ${t.enabled}자 / 최대 ${t.total}자` }, el('i', { style: `width:${pct}%` })),
+    el('div', { class: 'hint' }, `켜진 지침 ${t.enabled.toLocaleString()}자 / 최대 ${t.total.toLocaleString()}자 — 길수록 비용이 늘고 지시가 흐려집니다.`),
+    guideEdit && !guideEdit.id ? guideForm() : null,
+    list.length ? null : el('div', { class: 'empty' }, '아직 지침이 없습니다. 예) 커밋 메시지 형식, 최종 응답 형식, 쓰지 말아야 할 라이브러리'),
+    ...list.map((g, i) => (guideEdit?.id === g.id ? guideForm() : guideCard(g, i, list.length))));
+  $('guide').replaceChildren(board, previewSection(), referenceSection(), filesSection(), rulesSection());
+}
 
 // ───────────────────────── 2D 오피스 ─────────────────────────
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -1954,7 +2149,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '/') { e.preventDefault(); $('q').focus(); $('q').select(); }
 });
 
-setView(store.get('view', 'office') === 'board' ? 'board' : 'office');
+setView(['board', 'guide'].includes(store.get('view', 'office')) ? store.get('view', 'office') : 'office');
 
 let timer = null;
 function schedule() { clearTimeout(timer); timer = setTimeout(() => refresh().catch((e) => toast(e.message)), 120); }

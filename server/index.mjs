@@ -9,6 +9,7 @@ import { decide, summarize } from './policy.mjs';
 import { createRunner, httpError, toolStatus } from './runner.mjs';
 import { createReview } from './review.mjs';
 import { createRules } from './rules.mjs';
+import { createGuidelines, POLICY_FACTS, repoInstructionFiles } from './guidelines.mjs';
 import { createOpener } from './open.mjs';
 
 const MAX_BODY = 1024 * 1024;
@@ -17,6 +18,7 @@ export async function startServer(config) {
   const db = openDb(config.dataDir);
   db.markStale();
   const rules = createRules(config.dataDir);
+  const guidelines = createGuidelines({ dataDir: config.dataDir, projects: config.projects, roles: config.roles });
 
   // 서버 시작마다 새로 만드는 토큰. 대시보드 HTML 에 심어 주고, 훅 스크립트에는 환경변수로 전달합니다.
   // 브라우저의 다른 사이트가 localhost API 를 몰래 호출(CSRF/DNS rebinding)하는 것을 막기 위한 장치입니다.
@@ -37,7 +39,7 @@ export async function startServer(config) {
     for (const p of [...pending.values()]) if (p.agentId === agentId) p.finish('deny', 'cancelled', '에이전트가 종료되어 취소됨');
   }
 
-  const runner = createRunner({ config, db, broadcast, getUrl: () => baseUrl, token, cancelApprovals, getReview: () => review });
+  const runner = createRunner({ config, db, broadcast, getUrl: () => baseUrl, token, cancelApprovals, getReview: () => review, guidelines });
   const opener = createOpener({ config });
   const review = createReview({ config, db, broadcast, isRunning: (id) => runner.isRunning(id) });
 
@@ -162,9 +164,10 @@ export async function startServer(config) {
       maxBudgetUsd: config.maxBudgetUsd,
       now: Date.now(),
       roles: Object.fromEntries(Object.entries(config.roles).map(([k, v]) => [k, { label: v.label, description: v.description, bash: v.bash, writePaths: v.writePaths ?? null, prompt: v.prompt }])),
-      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, ...a }) => ({ ...a, has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
+      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, guidelines: gl, ...a }) => ({ ...a, applied_guidelines: (() => { try { return JSON.parse(gl ?? 'null'); } catch { return null; } })(), has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
       approvals: db.listPendingApprovals(),
       rules: rules.list(),
+      guidelines: guidelines.list(), guidelineTotals: guidelines.totals(),
       recentApprovals: db.listRecentApprovals(10),
     };
   }
@@ -247,6 +250,28 @@ export async function startServer(config) {
         if (!a) throw httpError(404, '에이전트를 찾을 수 없습니다.');
         const b = await readBody(req);
         return json(res, 200, m[2] === 'merge' ? await review.merge(a, { commit: b.commit === true }) : await review.discard(a));
+      }
+      // ── 지침 게시판 ──
+      if (req.method === 'GET' && url.pathname === '/api/guidelines/reference') {
+        // 읽기 전용 참고 자료: 정책이 강제하는 것, 저장소의 CLAUDE.md / AGENTS.md
+        return json(res, 200, { policy: POLICY_FACTS, files: repoInstructionFiles(config.projects) });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/guidelines/preview') {
+        return json(res, 200, runner.promptPreview({ project: url.searchParams.get('project'), role: url.searchParams.get('role'), model: url.searchParams.get('model') }));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/guidelines') {
+        const g = guidelines.add(await readBody(req)); broadcast('guidelines');
+        return json(res, 201, g);
+      }
+      if ((m = /^\/api\/guidelines\/([\w-]+)(\/move)?$/.exec(url.pathname)) && (req.method === 'PUT' || req.method === 'DELETE' || req.method === 'POST')) {
+        const b = req.method === 'DELETE' ? {} : await readBody(req);
+        let out = { ok: true };
+        if (m[2] && req.method === 'POST') guidelines.move(m[1], Number(b.dir) < 0 ? -1 : 1);
+        else if (!m[2] && req.method === 'PUT') out = guidelines.update(m[1], b);
+        else if (!m[2] && req.method === 'DELETE') guidelines.remove(m[1]);
+        else throw httpError(404, 'not found');
+        broadcast('guidelines');
+        return json(res, 200, out);
       }
       if (req.method === 'GET' && url.pathname === '/api/rules') return json(res, 200, { rules: rules.list() });
       if (req.method === 'DELETE' && (m = /^\/api\/rules\/([\w-]+)$/.exec(url.pathname))) {

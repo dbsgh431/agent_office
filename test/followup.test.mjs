@@ -203,3 +203,37 @@ test('실행 중인 Codex 는 끼어들 수 없으므로, 끝나면 같은 대�
   assert.match(c2.input, /테스트도 추가해 주세요/);
   assert.equal(c2.cwd, c1.cwd);
 });
+
+test('지침 게시판: 첫 지시에 붙고, 이어서 지시하면 바뀐 지침만 전달된다', async () => {
+  const g1 = await api('/api/guidelines', { method: 'POST', body: { title: '커밋 규칙', body: '커밋 메시지는 한국어로' } });
+  assert.equal(g1.status, 201, JSON.stringify(g1.data));
+  await api('/api/guidelines', { method: 'POST', body: { title: '리뷰어 전용', body: 'REVIEWER_ONLY', scope: { roles: ['reviewer'] } } });
+  const start = calls().length;
+  const a = (await api('/api/agents', { method: 'POST', body: { role: 'developer', model: 'cl', task: '지침 작업' } })).data;
+  const first = await finished(a.id);
+  const c1 = calls()[start];
+  assert.match(c1.input, /## 공통 지침\n### 커밋 규칙\n커밋 메시지는 한국어로/);
+  assert.doesNotMatch(c1.input, /REVIEWER_ONLY/);
+  assert.deepEqual(first.applied_guidelines.map((x) => x.title), ['커밋 규칙']);
+
+  // 바뀐 게 없으면 변경 안내도 없다
+  await api(`/api/agents/${a.id}/message`, { method: 'POST', body: { text: '하나 더' } });
+  await finished(a.id);
+  assert.doesNotMatch(calls()[start + 1].input, /지침 변경|커밋 규칙/);
+
+  await api(`/api/guidelines/${g1.data.id}`, { method: 'PUT', body: { body: '커밋 메시지는 영어로' } });
+  await api(`/api/agents/${a.id}/message`, { method: 'POST', body: { text: '마지막' } });
+  const third = await finished(a.id);
+  const c3 = calls()[start + 2];
+  assert.ok(c3.args.includes('--resume'));
+  assert.match(c3.input, /## 지침 변경[\s\S]*### 바뀜: 커밋 규칙\n커밋 메시지는 영어로/);
+  assert.equal(third.applied_guidelines[0].body, '커밋 메시지는 영어로');
+
+  const pv = await api('/api/guidelines/preview?role=reviewer');
+  assert.equal(pv.status, 200, JSON.stringify(pv.data));
+  assert.match(pv.data.text, /REVIEWER_ONLY/);
+  const ref = await api('/api/guidelines/reference');
+  assert.ok(ref.data.policy.length > 5);
+  const del = await api(`/api/guidelines/${g1.data.id}`, { method: 'DELETE' });
+  assert.equal(del.status, 200);
+});

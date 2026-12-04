@@ -105,7 +105,7 @@ test('프로젝트 지침(promptHeader)이 프롬프트에 들어가고, 이어�
   await finished(a.id);
   const wt = a.worktree ?? (await agentOf(a.id)).worktree;
   const dumped = fs.readFileSync(path.join(wt, `prompt-${a.id}.txt`), 'utf8');
-  assert.match(dumped, /## 프로젝트 지침 \(백엔드\)\n규칙: Spring Boot 컨벤션을 따른다\./);
+  assert.match(dumped, /## 프로젝트 지침 \(백엔드\)\n### [^\n]+\n규칙: Spring Boot 컨벤션을 따른다\./);
   assert.doesNotMatch(dumped, /Nuxt 4 컨벤션/);
 
   const c = await api(`/api/agents/${a.id}/continue`, { method: 'POST', body: { task: 'ADD_UNIQUE 이어서' } });

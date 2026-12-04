@@ -70,12 +70,26 @@
 - 후속 작업을 머지하면 아직 머지 전인 앞 작업도 함께 마감됩니다(변경이 이미 포함되어 있으므로).
 - 이 기능은 `claude --resume` 이 아니라 **브랜치 + 요약 전달 방식**입니다(세션 저장 없이 동작).
 
+### 지침 게시판 (에이전트 공통 규칙)
+
+위쪽 **지침** 탭에서 모든 에이전트에게 공통으로 줄 규칙을 글로 관리합니다. 커밋 메시지 형식, 최종 응답 형식, 쓰지 말아야 할 라이브러리 같은 규칙이 여기에 들어갑니다.
+- 글마다 **적용 범위**를 고릅니다. 비워 두면 모든 작업에 붙고, 프로젝트나 역할을 고르면 둘 다 맞는 작업에만 붙습니다. 끄기·켜기와 순서 바꾸기도 할 수 있습니다.
+- 저장하면 서버 재시작 없이 **다음에 시작하는 작업부터** 적용됩니다. `<데이터 폴더>/guidelines.json` 에 저장됩니다.
+- 끝난 작업에 **추가 지시**를 하면, 시작한 뒤 바뀐 지침만 "지침 변경"으로 함께 전달합니다. 실행 중에 보내는 메시지에는 붙지 않습니다.
+- 작업마다 **적용된 지침**을 그때 내용 그대로 기록하고, 상세 패널 *개요*에서 볼 수 있습니다.
+- 켜진 지침은 합쳐서 12,000자까지 쓸 수 있고, 글 하나는 4,000자까지입니다. 모든 작업의 지시문에 붙기 때문입니다.
+- 지시문은 이 순서로 조립됩니다: 역할 지시문(`config/roles.json`) → (Codex 주의사항) → 작업 공간 구성 → **공통 지침** → **프로젝트 지침** → 이번 작업. 같은 탭의 **미리보기**에서 프로젝트·역할·모델별로 실제 문장을 확인할 수 있습니다.
+- `office.config.json` 의 `promptHeader` 는 처음 실행할 때 게시판의 프로젝트 범위 글로 옮겨집니다. 이후 설정 파일의 문장을 바꾸면 그 글도 따라 바뀌고, 게시판에서 지운 글은 설정이 그대로인 한 되살아나지 않습니다.
+- **지침은 글일 뿐 강제되지 않습니다.** 실제로 막는 것은 정책 엔진입니다. 탭의 "정책으로 강제되는 것"에 그 목록이 있으니, 꼭 지켜야 할 규칙은 거기 있는지 확인하세요.
+- **역할 분담:** 게시판에는 저장소와 관계없는 오피스 운영 규칙을 둡니다. 폴더 구조·빌드 방법 같은 코드베이스 지식은 저장소의 `CLAUDE.md`(Claude 가 읽음)·`AGENTS.md`(Codex 가 읽음)에 두면 git 으로 함께 관리되고, 사람이 Claude Code 를 직접 쓸 때도 똑같이 읽힙니다. 탭에서 이 파일들을 읽기 전용으로 보여 줍니다.
+- 결재함에서 만든 **승인 규칙**(지시문이 아니라 "다음부터 묻지 않고 허용" 목록)도 이 탭에서 보고 지울 수 있습니다.
+
 ### 승인 규칙
 
 결재함의 승인 카드에는 버튼이 네 개 있습니다: **승인**(이번 한 번) · **이 작업 동안 허용**(작업이 끝나면 사라짐) · **항상 허용…**(`<데이터 폴더>/rules.json` 에 저장) · **거부**.
 - 규칙은 정책이 *승인 요청(ask)* 으로 분류한 호출에만 적용됩니다. **정책이 거부(deny)하는 명령은 어떤 규칙으로도 허용되지 않습니다.**
 - 기본은 명령 전체가 정확히 같을 때만 허용합니다. Bash 는 "항상 허용"에서 앞부분(2단어 이상, 단어 경계)만 남겨 `./gradlew test` 로 시작하는 명령을 허용할 수 있지만, `; & | < > ` $ ( )` 나 줄바꿈이 들어 있는 명령에는 적용되지 않습니다.
-- 사이드바의 **저장된 승인 규칙**에서 삭제할 수 있습니다.
+- 사이드바의 **저장된 승인 규칙**이나 **지침** 탭에서 삭제할 수 있습니다.
 
 ### 풀스택 작업 (백엔드 + 프론트를 한 작업으로)
 
@@ -105,7 +119,7 @@
 | `repo` | 저장소 경로. Windows 에서는 `C:/work/backend` 처럼 슬래시를 쓰세요(역슬래시는 `\\` 로) |
 | `copy` | 작업 폴더에 복사할 파일/폴더(저장소 기준 상대 경로). `.env` 처럼 git 에 없는 설정용. `..`·절대경로·`.git` 은 거부 |
 | `setup` | 작업 폴더를 만든 직후 순서대로 실행할 명령(예: `npm ci`). 하나라도 실패하면 에이전트를 시작하지 않고 실패로 표시. 명령당 10분 제한, 준비 중에도 **중지** 가능 |
-| `promptHeader` | 이 프로젝트의 에이전트 프롬프트에 붙는 "프로젝트 지침". 저장소 안의 `CLAUDE.md` 와 함께 쓰면 좋습니다 |
+| `promptHeader` | 이 프로젝트의 "프로젝트 지침". 처음 실행할 때 **지침 게시판**의 프로젝트 범위 글로 옮겨지며, 이후에는 게시판에서 고치는 것을 권장합니다 |
 | `templates` | 새 작업 폼의 템플릿(이름, 역할, 프로젝트(선택), 본문) |
 
 - 저장소가 여러 개일 때 `copy`/`setup` 은 `repos` 안의 저장소마다 따로 씁니다.
@@ -238,6 +252,7 @@ server/policy.mjs    allow / ask / deny 규칙 (여기를 가장 많이 다듬�
 server/runner.mjs    대기열, worktree 생성, claude 실행/중지, 환경변수 정리
 server/review.mjs    변경 조회/diff, 머지(충돌 시 abort)/폐기, 이어서 지시·추가 지시 준비
 server/rules.mjs     저장된 승인 규칙 (task / always)
+server/guidelines.mjs 지침 게시판 (공통·프로젝트·역할 지침, 변경분, 정책 요약)
 server/open.mjs      작업 폴더 열기 (탐색기/VS Code/PowerShell)
 server/projects.mjs  office.config.json 로더·검증 (프로젝트, repos, setup, copy, 템플릿, 모델)
 server/codex.mjs     Codex CLI(codex exec --json) 이벤트 해석
@@ -257,5 +272,5 @@ test/                단위/E2E 테스트 (가짜 claude 포함)
 
 ## API (참고)
 
-`GET /api/state` · `GET /api/events?agent=` · `GET /api/stream`(SSE) · `POST /api/agents` · `POST /api/agents/:id/stop|cleanup|merge|discard|continue|open` · `GET /api/agents/:id/changes` · `GET /api/agents/:id/diff?file=` · `POST /api/approvals/:id` (`remember`: task|always, `pattern`) · `GET /api/overlaps` · `GET /api/rules` · `DELETE /api/rules/:id`
+`GET /api/state` · `GET /api/events?agent=` · `GET /api/stream`(SSE) · `POST /api/agents` · `POST /api/agents/:id/stop|cleanup|merge|discard|continue|open` · `GET /api/agents/:id/changes` · `GET /api/agents/:id/diff?file=` · `POST /api/approvals/:id` (`remember`: task|always, `pattern`) · `GET /api/overlaps` · `GET /api/rules` · `DELETE /api/rules/:id` · `POST /api/guidelines` · `PUT|DELETE /api/guidelines/:id` · `POST /api/guidelines/:id/move` · `GET /api/guidelines/preview?project=&role=&model=` · `GET /api/guidelines/reference`
 (모두 서버 시작마다 새로 만들어지는 토큰이 필요합니다.)
