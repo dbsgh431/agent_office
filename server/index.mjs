@@ -11,6 +11,7 @@ import { createReview } from './review.mjs';
 import { createRules } from './rules.mjs';
 import { createGuidelines, POLICY_FACTS, repoInstructionFiles } from './guidelines.mjs';
 import { createOpener } from './open.mjs';
+import { createChecks } from './checks.mjs';
 
 const MAX_BODY = 1024 * 1024;
 
@@ -40,7 +41,8 @@ export async function startServer(config) {
     for (const p of [...pending.values()]) if (p.agentId === agentId) p.finish('deny', 'cancelled', '에이전트가 종료되어 취소됨');
   }
 
-  const runner = createRunner({ config, db, broadcast, getUrl: () => baseUrl, token, cancelApprovals, getReview: () => review, guidelines });
+  const runner = createRunner({ config, db, broadcast, getUrl: () => baseUrl, token, cancelApprovals, getReview: () => review, guidelines, onFinished: (id) => checks.onAgentDone(id) });
+  const checks = createChecks({ config, db, broadcast });
   const opener = createOpener({ config });
   const review = createReview({ config, db, broadcast, isRunning: (id) => runner.isRunning(id) });
   // 이전 실행에서 끊긴 작업 정리: 대기열 복원, 이어갈 수 있는 작업은 이어서 실행 대기 (실제 실행은 엔진 점검 뒤 drain)
@@ -158,7 +160,7 @@ export async function startServer(config) {
 
   function stateSnapshot() {
     return {
-      projects: config.projects.map((p) => ({ id: p.id, name: p.name, repo: p.repo, repos: p.repos.map((r) => ({ dir: r.dir, repo: r.repo })), setup: p.setup.length, copy: p.copy.length, hasHeader: Boolean(p.promptHeader) })),
+      projects: config.projects.map((p) => ({ id: p.id, name: p.name, repo: p.repo, repos: p.repos.map((r) => ({ dir: r.dir, repo: r.repo, verify: r.verify, dev: r.dev?.command ?? null })), setup: p.setup.length, copy: p.copy.length, hasHeader: Boolean(p.promptHeader) })),
       templates: config.templates,
       claude: runner.claudeInfo(), // { ok, version } | { ok:false, error } | null(점검 중)
       engines: runner.engines(), // 엔진별 같은 형식 (claude, codex)
@@ -167,7 +169,7 @@ export async function startServer(config) {
       maxBudgetUsd: config.maxBudgetUsd,
       now: Date.now(),
       roles: Object.fromEntries(Object.entries(config.roles).map(([k, v]) => [k, { label: v.label, description: v.description, bash: v.bash, writePaths: v.writePaths ?? null, prompt: v.prompt }])),
-      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, guidelines: gl, early_msgs, ...a }) => ({ ...a, applied_guidelines: (() => { try { return JSON.parse(gl ?? 'null'); } catch { return null; } })(), has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
+      agents: (() => { const st = db.agentStats(); return db.listAgents().map(({ context, session_id, followup, guidelines: gl, early_msgs, verify: vf, ...a }) => ({ ...a, verify: (() => { try { return JSON.parse(vf ?? 'null'); } catch { return null; } })(), can_verify: checks.hasVerify(a), can_preview: checks.hasDev(a), previews: checks.previewOf(a.id), applied_guidelines: (() => { try { return JSON.parse(gl ?? 'null'); } catch { return null; } })(), has_context: Boolean(context), has_session: Boolean(session_id), followup_pending: followup != null, tools: st[a.id]?.tools ?? 0, blocked: st[a.id]?.blocked ?? 0 })); })(),
       approvals: db.listPendingApprovals(),
       rules: rules.list(),
       guidelines: guidelines.list(), guidelineTotals: guidelines.totals(),
@@ -233,7 +235,17 @@ export async function startServer(config) {
       }
 
       let m;
+      // 결과 확인: 검증 명령 실행/취소, 미리보기(개발 서버) 시작/종료
+      if (req.method === 'POST' && (m = /^\/api\/agents\/([\w-]+)\/(verify|verify-cancel|preview|preview-stop)$/.exec(url.pathname))) {
+        if (m[2] === 'verify' && runner.isRunning(m[1])) throw httpError(409, '실행 중인 작업은 끝난 뒤에 검증하세요.');
+        const out = m[2] === 'verify' ? await checks.verify(m[1])
+          : m[2] === 'verify-cancel' ? { ok: checks.cancelVerify(m[1]) }
+          : m[2] === 'preview' ? await checks.startPreview(m[1])
+          : { ok: checks.stopPreview(m[1]) };
+        return json(res, 200, out);
+      }
       if (req.method === 'POST' && (m =/^\/api\/agents\/([\w-]+)\/(stop|cleanup)$/.exec(url.pathname))) {
+        if (m[2] === 'cleanup') checks.release(m[1]);
         if (m[2] === 'stop') runner.stop(m[1]); else await runner.cleanup(m[1]);
         return json(res, 200, { ok: true });
       }
@@ -252,6 +264,7 @@ export async function startServer(config) {
         const a = db.getAgent(m[1]);
         if (!a) throw httpError(404, '에이전트를 찾을 수 없습니다.');
         const b = await readBody(req);
+        checks.release(a.id); // 작업 폴더를 지우기 전에 그 폴더에서 도는 개발 서버·검증을 끝낸다
         return json(res, 200, m[2] === 'merge' ? await review.merge(a, { commit: b.commit === true }) : await review.discard(a));
       }
       // ── 지침 게시판 ──
@@ -336,6 +349,7 @@ export async function startServer(config) {
     async close() {
       closed = true;
       runner.shutdown();
+      checks.shutdown();
       for (const p of [...pending.values()]) p.finish('deny', 'cancelled', '서버 종료');
       for (const r of sse) r.end();
       server.closeAllConnections?.();

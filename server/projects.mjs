@@ -75,7 +75,7 @@ export function loadProjects({ env, root, roles }) {
     return {
       source: repo ? 'OFFICE_REPO' : null,
       ...parseModels({}),
-      projects: repo ? [{ id: 'default', name: path.basename(repo) || '기본 저장소', repos: [{ dir: '', repo, setup: [], copy: [] }], repo, setup: [], copy: [], promptHeader: '' }] : [],
+      projects: repo ? [{ id: 'default', name: path.basename(repo) || '기본 저장소', repos: [{ dir: '', repo, setup: [], copy: [], verify: [], dev: null }], repo, setup: [], copy: [], promptHeader: '' }] : [],
       templates: [],
     };
   }
@@ -104,7 +104,7 @@ export function loadProjects({ env, root, roles }) {
     }
     const copy = r.copy ?? [];
     if (!Array.isArray(copy) || copy.length > MAX_COPY) throw bad(file, `${where}.copy: 경로 배열(최대 ${MAX_COPY}개)이어야 합니다.`);
-    return { dir, repo: path.resolve(base, r.repo), setup: setup.map((c) => c.trim()), copy: copy.map((c, j) => checkRelative(file, `${where}.copy[${j}]`, c)) };
+    return { dir, repo: path.resolve(base, r.repo), setup: setup.map((c) => c.trim()), copy: copy.map((c, j) => checkRelative(file, `${where}.copy[${j}]`, c)), ...parseChecks(r, where, (m) => bad(file, m)) };
   }
 
   const projects = raw.projects.map((p, i) => {
@@ -118,7 +118,7 @@ export function loadProjects({ env, root, roles }) {
 
     let repos;
     if (p.repos != null) { // 풀스택: 한 작업이 여러 저장소를 함께 다룬다
-      if (p.repo != null || p.setup != null || p.copy != null) throw bad(file, `${where}: "repos" 를 쓸 때는 repo/setup/copy 를 프로젝트에 직접 쓰지 말고 repos 안에 쓰세요.`);
+      if (p.repo != null || p.setup != null || p.copy != null || p.verify != null || p.dev != null) throw bad(file, `${where}: "repos" 를 쓸 때는 repo/setup/copy/verify/dev 를 프로젝트에 직접 쓰지 말고 repos 안에 쓰세요.`);
       if (!Array.isArray(p.repos) || !p.repos.length || p.repos.length > 5) throw bad(file, `${where}.repos: 1~5개의 배열이어야 합니다.`);
       repos = p.repos.map((r, j) => parseRepo(r, `${where}.repos[${j}]`, { needDir: p.repos.length > 1 }));
       const dirs = new Set(repos.map((r) => r.dir));
@@ -149,4 +149,20 @@ export function loadProjects({ env, root, roles }) {
   if (templates.length > 30) throw bad(file, '템플릿은 최대 30개입니다.');
 
   return { source: file, projects, templates, ...parseModels(raw, { file, roles }) };
+}
+
+/** repos[].verify(검증 명령) / repos[].dev(미리보기 개발 서버) 설정 검증 */
+export function parseChecks(r, where, bad) {
+  const verify = r.verify ?? [];
+  if (!Array.isArray(verify) || verify.length > 8 || verify.some((c) => typeof c !== 'string' || !c.trim() || c.length > 300)) {
+    throw bad(`${where}.verify: 문자열 명령의 배열(최대 8개, 각 300자 이하)이어야 합니다. 예) ["npm run lint", "npm run build"]`);
+  }
+  let dev = null;
+  if (r.dev != null) {
+    const d = typeof r.dev === 'string' ? { command: r.dev } : r.dev;
+    if (!d || typeof d.command !== 'string' || !d.command.trim() || d.command.length > 300) throw bad(`${where}.dev: { "command": "npm run dev -- --port {port}" } 형식이어야 합니다.`);
+    if (d.url != null && (typeof d.url !== 'string' || !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(d.url))) throw bad(`${where}.dev.url: http://localhost:{port}/... 형식이어야 합니다.`);
+    dev = { command: d.command.trim(), url: d.url ?? null };
+  }
+  return { verify: verify.map((c) => c.trim()), dev };
 }

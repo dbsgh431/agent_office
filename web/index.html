@@ -115,6 +115,15 @@
   .rule { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 0; font-size: 12px; border-bottom: 1px dashed var(--line); }
   .rule .rt { color: var(--muted); } .rule code { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+  /* ───── 결과 확인 ───── */
+  .checkrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 2px; font-size: 13px; }
+  .checkrow .grow { flex: 1; }
+  .vstep { font-size: 12px; margin: 2px 0 2px 8px; }
+  .vstep summary { cursor: pointer; }
+  .vstep code { font: 12px var(--mono); }
+  .vstep pre { margin: 4px 0; max-height: 240px; overflow: auto; }
+  .vst { display: inline-block; min-width: 46px; text-align: center; font-size: 11px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .vst.passed { color: var(--ok, #2f7d4f); border-color: currentColor; } .vst.failed { color: var(--bad); border-color: currentColor; } .vst.running { color: var(--info); border-color: currentColor; }
   /* ───── 지침 게시판 ───── */
   .toolbar.guide > :not(.seg) { display: none; } /* 검색·필터는 작업 목록용 */
   .guide { display: grid; gap: 14px; max-width: 980px; }
@@ -846,7 +855,7 @@ function render() {
 
 // ── 활동 로그 ──
 const KIND = {
-  queued: '접수', message: '추가 지시', start: '시작', setup: '준비', allow: '도구', exec: '실행', ask: '승인 요청', approved: '승인함', rejected: '거부함', deny: '차단',
+  queued: '접수', message: '추가 지시', verify: '검증', preview: '미리보기', start: '시작', setup: '준비', allow: '도구', exec: '실행', ask: '승인 요청', approved: '승인함', rejected: '거부함', deny: '차단',
   result: '완료', exit: '종료', failed: '실패', stop: '중지', cleanup: '정리', notice: '안내', merged: '머지', 'merge-failed': '머지 실패', discarded: '폐기',
 };
 const LOG_GROUPS = [
@@ -966,6 +975,11 @@ function elapsedSpan(a) {
 }
 
 function changeChips(a) {
+  const v = verifyPill(a);
+  const base = changeChipsBase(a);
+  return v ? el('span', { class: 'chips' }, base, ' ', v) : base;
+}
+function changeChipsBase(a) {
   const c = changesCache.get(a.id);
   if (!c || (c.loading && !c.data)) return el('span', { class: 'pill' }, '변경 확인 중…');
   const d = c.data;
@@ -1163,6 +1177,7 @@ function overviewNodes(a) {
   if (needsReview(a)) nodes.push(el('div', { class: 'reviewhint' }, '작업이 끝났습니다. "변경 내용" 탭에서 diff 를 확인한 뒤 아래에서 머지하거나 폐기하세요.'));
   nodes.push(dl);
   if (a.worktree) nodes.push(folderRow(a));
+  nodes.push(...checksNodes(a));
   const gl = a.applied_guidelines;
   if (Array.isArray(gl)) {
     nodes.push(el('details', { class: 'applied' }, el('summary', {}, `적용된 지침 ${gl.length}개${gl.length ? ` — ${gl.map((g) => g.title).join(', ')}` : ''}`),
@@ -1252,6 +1267,10 @@ async function doMerge(a) {
     lines.push('', `아직 커밋되지 않은 파일 ${ch.uncommitted.length}개를 자동으로 커밋해서 함께 머지합니다:`,
       ...ch.uncommitted.slice(0, 10).map((f) => `  · ${f}`), ch.uncommitted.length > 10 ? `  … 외 ${ch.uncommitted.length - 10}개` : '');
   }
+  const vs = a.verify?.status;
+  if (vs === 'failed') lines.push('', `⚠ 검증 실패: ${a.verify.steps.filter((s) => s.status === 'failed').map((s) => s.cmd).join(', ')} — 상세 화면의 "결과 확인"에서 출력을 확인하세요.`);
+  else if (vs === 'running') lines.push('', '⚠ 검증이 아직 진행 중입니다.');
+  else if (!a.verify && a.can_verify) lines.push('', '⚠ 검증 명령을 아직 실행하지 않았습니다.');
   if (overlaps[a.id]?.length) lines.push('', '⚠ 충돌 예상:', ...overlaps[a.id].map((o) => `  · ${overlapLine(o)}`));
   const chain = []; for (let p = parentOf(a); p && !p.merged_at && !p.discarded_at; p = parentOf(p)) chain.push(p.name);
   if (chain.length) lines.push('', `이어서 지시로 만든 작업이라 앞 작업(${chain.map((n) => `「${n}」`).join(', ')})의 변경도 함께 들어가고, 그 작업들도 같이 마감됩니다.`);
@@ -1267,6 +1286,60 @@ async function doDiscard(a) {
   if (!confirm(`「${a.name}」의 결과를 폐기합니다.\n작업 폴더와 브랜치 ${a.branch ?? ''} 가 삭제되며 되돌릴 수 없습니다. 계속할까요?`)) return;
   try { await api(`/api/agents/${a.id}/discard`, { method: 'POST', body: '{}' }); toast('폐기했습니다'); } catch (e) { toast(e.message); }
   refresh();
+}
+
+// ── 결과 확인: 검증 명령, 미리보기(개발 서버) ──
+const VSTEP = { pending: '대기', running: '실행 중…', passed: '통과', failed: '실패', skipped: '건너뜀' };
+function verifyPill(a) {
+  const v = a.verify;
+  if (!v) return null;
+  const t = v.status === 'running' ? ['', '검증 중…'] : v.status === 'passed' ? ['add', '✓ 검증 통과'] : v.status === 'failed' ? ['del', '✗ 검증 실패'] : ['', '검증 취소됨'];
+  return el('span', { class: `pill ${t[0]}`, title: v.steps.map((s) => `${VSTEP[s.status] ?? s.status}: ${s.dir ? `${s.dir}/ ` : ''}${s.cmd}`).join('\n') }, t[1]);
+}
+async function checkAct(a, what, okMsg) {
+  try { await api(`/api/agents/${a.id}/${what}`, { method: 'POST', body: '{}' }); if (okMsg) toast(okMsg); } catch (e) { toast(e.message); }
+  refresh();
+}
+function checksNodes(a) {
+  if (!a.worktree || (!a.can_verify && !a.can_preview)) {
+    if (a.worktree && state.roles[a.role]?.bash === 'full') return [el('div', { class: 'hint' }, '결과 확인: office.config.json 의 저장소 설정에 "verify"(검증 명령)와 "dev"(미리보기 개발 서버)를 넣으면 여기서 lint·테스트·빌드 결과를 보고 화면을 바로 띄워 볼 수 있습니다.')];
+    return [];
+  }
+  const out = [el('div', { class: 'dsec' }, '결과 확인')];
+  const busy = ACTIVE.has(a.status) || a.status === 'queued';
+  if (a.can_verify) {
+    const v = a.verify, running = v?.status === 'running';
+    out.push(el('div', { class: 'checkrow' },
+      el('b', {}, '검증'), verifyPill(a) ?? el('span', { class: 'meta' }, '아직 실행하지 않음'),
+      v?.finishedAt ? el('span', { class: 'meta' }, `${hhmmss(v.finishedAt)}${v.reason === 'auto' ? ' · 자동' : ''}`) : null,
+      el('span', { class: 'grow' }),
+      running ? el('button', { type: 'button', class: 'btn-sm', onclick: () => checkAct(a, 'verify-cancel', '검증을 취소했습니다') }, '취소')
+        : el('button', { type: 'button', class: 'btn-sm', disabled: busy, title: busy ? '작업이 끝난 뒤 실행할 수 있습니다' : '', onclick: () => checkAct(a, 'verify', '검증을 시작했습니다') }, v ? '다시 검증' : '검증 실행')));
+    if (v) {
+      for (const s of v.steps) {
+        const head = el('span', {}, el('span', { class: `vst ${s.status}` }, VSTEP[s.status] ?? s.status), ' ', el('code', {}, `${s.dir ? `${s.dir}/ ` : ''}${s.cmd}`), s.ms != null ? el('span', { class: 'meta' }, ` ${fmtDur(s.ms)}${s.timedOut ? ' · 시간 초과' : ''}`) : null);
+        out.push(s.tail ? el('details', { class: 'vstep', ...(s.status === 'failed' ? { open: true } : {}) }, el('summary', {}, head), el('pre', { class: 'block' + (s.status === 'failed' ? ' err' : '') }, s.tail)) : el('div', { class: 'vstep' }, head));
+      }
+    }
+  }
+  if (a.can_preview) {
+    const list = a.previews ?? [], on = list.some((p) => p.status === 'starting' || p.status === 'ready' || p.status === 'slow');
+    out.push(el('div', { class: 'checkrow' }, el('b', {}, '미리보기'),
+      on ? null : el('span', { class: 'meta' }, '작업 폴더에서 개발 서버를 띄워 화면을 확인합니다'),
+      el('span', { class: 'grow' }),
+      on ? el('button', { type: 'button', class: 'btn-sm', onclick: () => checkAct(a, 'preview-stop', '미리보기를 껐습니다') }, '끄기')
+        : el('button', { type: 'button', class: 'btn-sm', onclick: () => checkAct(a, 'preview', '개발 서버를 띄우는 중입니다') }, list.length ? '다시 띄우기' : '미리보기 띄우기')));
+    const PST = { starting: '시작 중…', ready: '열림', slow: '포트 응답 없음', exited: '종료됨', stopped: '꺼짐' };
+    for (const p of list) {
+      out.push(el('details', { class: 'vstep', ...(p.status === 'exited' ? { open: true } : {}) },
+        el('summary', {}, el('span', { class: `vst ${p.status === 'ready' ? 'passed' : p.status === 'exited' ? 'failed' : 'running'}` }, PST[p.status] ?? p.status), ' ',
+          p.dir ? `${p.dir} ` : '', el('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, p.url),
+          p.exitCode != null ? el('span', { class: 'meta' }, ` (code=${p.exitCode})`) : null),
+        el('pre', { class: 'block' }, `$ ${p.cmd}\n${p.tail || '(아직 출력 없음)'}`)));
+    }
+    if (on) out.push(el('div', { class: 'hint' }, '에이전트에게 "미리보기 주소에서 확인해 줘"라고 지시하면 curl 로 이 주소를 확인할 수 있습니다. 머지·폐기하면 자동으로 꺼집니다.'));
+  }
+  return out;
 }
 
 // ── 승인 규칙 ──
@@ -1795,15 +1868,24 @@ async function decide(id, decision, extra = {}) { try { await api(`/api/approval
 // ───────────────────────── 작업 작성 창 (새 작업 / 이어서 지시) ─────────────────────────
 // 여러 작업을 탭으로 나눠 쓰고 한 번에 투입할 수 있다. 쓰던 내용은 닫아도 브라우저에 남는다(새 작업만).
 const STARTERS = [
-  { name: '기능 추가', role: 'developer', goal: '', detail: '- 요구사항:\n- API(경로/요청/응답):\n- 화면:', done: '- 변경한 로직에 테스트를 추가하고 전부 통과\n- 빌드 성공', ref: '' },
-  { name: '버그 수정', role: 'developer', goal: '', detail: '- 증상:\n- 기대 동작:\n- 재현 방법:', done: '- 버그를 재현하는 테스트를 먼저 작성하고, 수정 후 통과\n- 기존 테스트 전부 통과', ref: '' },
+  { name: '버그 디버깅', role: 'developer', goal: '',
+    detail: '- 증상 (화면/API, 에러 메시지·로그는 그대로 붙여 넣기):\n- 재현 방법 (URL, 로그인 상태, 클릭 순서, 요청 값):\n- 기대 동작:\n- 언제부터 / 어떤 환경에서:\n- 의심 위치 (알면):',
+    done: '- 고치기 전에 원인을 찾고, 최종 응답에 원인과 근거를 설명 (추측이면 추측이라고)\n- 가능하면 버그를 재현하는 테스트를 먼저 만들고, 수정 후 통과\n- 원인과 관계없는 코드는 바꾸지 않음\n- 검증 명령(lint·test·build) 통과', ref: '' },
+  { name: '원인 분석만', role: 'developer', goal: '',
+    detail: '- 증상:\n- 재현 방법:\n- 확인하고 싶은 것:',
+    done: '- 코드는 수정하지 않음 (커밋 없음)\n- 원인, 근거가 된 코드 위치(파일:줄), 재현 결과를 최종 응답에 정리\n- 수정 방법 1~2개와 각각의 영향 범위를 제안', ref: '' },
+  { name: '신규 페이지', role: 'developer', goal: '',
+    detail: '- 경로(URL):\n- 화면 구성 (섹션·목록·폼·버튼):\n- 데이터 (쓸 API, 없으면 새로 만들 API의 요청/응답):\n- 상태 처리 (로딩 / 빈 목록 / 오류 / 권한 없음):\n- 참고할 기존 화면:',
+    done: '- 기존 레이아웃·공통 컴포넌트·스타일 규칙을 재사용\n- 새 API를 만들었다면 백엔드 테스트 추가\n- 검증 명령(lint·test·build) 통과\n- 최종 응답에 추가한 경로와 파일 목록, 미리보기에서 확인할 순서를 적기', ref: '' },
+  { name: '기능 추가', role: 'developer', goal: '', detail: '- 요구사항:\n- API(경로/요청/응답):\n- 화면:', done: '- 변경한 로직에 테스트를 추가하고 전부 통과\n- 프론트 호출부와 백엔드 API 를 함께 맞춤\n- 검증 명령(lint·test·build) 통과', ref: '' },
+  { name: '작은 수정', role: 'developer', goal: '', detail: '- 바꿀 것:\n- 바꾸면 안 되는 것:', done: '- 필요한 곳만 최소로 변경\n- 기존 테스트 전부 통과', ref: '' },
   { name: '리팩터링', role: 'developer', goal: '', detail: '- 대상:\n- 바꾸고 싶은 구조:', done: '- 동작 변화 없음 (기존 테스트 전부 통과)\n- 공개 API·응답 형식 변경 없음', ref: '' },
   { name: '코드 리뷰', role: 'reviewer', goal: '현재 브랜치의 변경 사항을 리뷰', detail: '- 중점: 버그 가능성, 예외 처리 누락, 테스트 부족, 보안', done: '- docs/reviews/ 에 리뷰 문서 저장\n- 지적 사항을 심각도(높음/중간/낮음)별로 정리', ref: '' },
   { name: '기술 조사', role: 'researcher', goal: '', detail: '- 비교 대상:\n- 판단 기준:', done: '- docs/research/ 에 출처가 달린 조사 문서 저장\n- 추천안과 그 근거를 결론에 요약', ref: '' },
   { name: '문서 작성', role: 'writer', goal: '', detail: '- 대상 문서:\n- 독자:', done: '- 코드에서 확인한 사실만 기록\n- 변경한 문서 목록을 최종 응답에 요약', ref: '' },
 ];
 const GOAL_PH = {
-  developer: '예) 로그인 API에 실패 횟수 제한(5회 실패 시 10분 잠금)을 추가한다',
+  developer: '예) 주문 목록 페이지에서 날짜 필터를 바꾸면 500 오류가 나는 문제를 고친다',
   reviewer: '예) agent/dev-xxxx 브랜치의 로그인 잠금 변경을 리뷰한다',
   researcher: '예) 결제 재시도 라이브러리(Resilience4j vs Spring Retry)를 비교한다',
   writer: '예) 주문 API 문서를 현재 코드 기준으로 갱신한다',

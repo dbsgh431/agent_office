@@ -20,6 +20,8 @@ const ENV_ALLOW = new Set([
   'TEMP', 'TMP', 'TMPDIR', 'USERNAME', 'USER', 'LOGNAME', 'COMPUTERNAME', 'OS', 'PROCESSOR_ARCHITECTURE',
   'NUMBER_OF_PROCESSORS', 'LANG', 'LC_ALL', 'TERM', 'SHELL', 'CLAUDE_CODE_GIT_BASH_PATH',
   'ANTHROPIC_API_KEY', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS',
+  // 빌드 도구 위치 (Spring 의 gradlew/mvnw 는 JAVA_HOME 이 없으면 실패한다, fnm/nvm 으로 설치한 node)
+  'JAVA_HOME', 'GRADLE_USER_HOME', 'MAVEN_HOME', 'M2_HOME', 'NVM_HOME', 'NVM_SYMLINK', 'FNM_DIR', 'FNM_MULTISHELL_PATH', 'VOLTA_HOME',
 ]);
 
 export function httpError(status, message) {
@@ -29,7 +31,7 @@ export function httpError(status, message) {
 // Codex 는 자기 로그인 정보(CODEX_HOME 아래 auth.json) 또는 OPENAI_API_KEY 가 필요하다
 const CODEX_ENV_ALLOW = new Set(['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_HOME']);
 
-function buildEnv(extra, more = null) {
+export function buildEnv(extra, more = null) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (ENV_ALLOW.has(k.toUpperCase()) || more?.has(k.toUpperCase())) env[k] = v;
@@ -42,7 +44,7 @@ const firstLine = (s) => String(s ?? '').trim().split(/\r?\n/)[0].slice(0, 300);
 const RESEARCH_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebFetch', 'WebSearch']);
 export const toolStatus = (tool) => (RESEARCH_TOOLS.has(tool) ? 'researching' : 'working');
 
-export function createRunner({ config, db, broadcast, getUrl, token, cancelApprovals, getReview, guidelines = null }) {
+export function createRunner({ config, db, broadcast, getUrl, token, cancelApprovals, getReview, guidelines = null, onFinished = null }) {
   const running = new Map(); // id -> child
   const prep = new Map(); // id -> { child }  (worktree 는 만들었고 파일 복사/준비 명령을 도는 중인 작업)
   const SETUP_TIMEOUT_MS = 10 * 60 * 1000;
@@ -113,7 +115,16 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
     // 게시판이 없으면(일부 테스트) 예전처럼 설정 파일의 promptHeader 를 그대로 쓴다
     const picked = guidelines ? guidelines.applicable({ project: project.id, role })
       : (project.promptHeader ? [{ id: `config:${project.id}`, title: '설정 파일 지침', body: project.promptHeader, project: true }] : []);
-    return { text: `${config.roles[role].prompt}${codex ? CODEX_NOTE : ''}${layout}${renderGuidelines(picked, project.name)}`, picked };
+    return { text: `${config.roles[role].prompt}${codex ? CODEX_NOTE : ''}${layout}${checksNote(project, role)}${renderGuidelines(picked, project.name)}`, picked };
+  }
+  /** 오피스가 작업 뒤에 돌릴 검증 명령과 미리보기 안내 (코드를 바꾸는 역할에만) */
+  function checksNote(project, role) {
+    if (config.roles[role]?.bash !== 'full') return '';
+    const multi = project.repos.some((r) => r.dir);
+    const v = project.repos.flatMap((r) => r.verify.map((c) => `- ${multi ? `${r.dir}/ 에서 ` : ''}\`${c}\``));
+    const dev = project.repos.some((r) => r.dev);
+    if (!v.length && !dev) return '';
+    return `\n\n## 결과 확인\n${v.length ? `작업이 끝나면 오피스가 작업 폴더에서 아래 검증 명령을 직접 실행해 결과를 사람에게 보여 줍니다. 끝내기 전에 같은 명령을 실행해 통과시키고, 실패를 남긴다면 이유를 최종 응답에 적으세요.\n${v.join('\n')}\n` : ''}${dev ? '- 화면 확인용 개발 서버는 사람이 오피스의 "미리보기"로 띄웁니다. 개발 서버나 감시 모드 명령을 직접 띄우지 마세요.\n' : ''}`.trimEnd();
   }
   const readPicked = (a) => { try { const v = JSON.parse(a.guidelines ?? 'null'); return Array.isArray(v) ? v : null; } catch { return null; } };
 
@@ -477,6 +488,7 @@ export function createRunner({ config, db, broadcast, getUrl, token, cancelAppro
       }
       if (pending != null) { db.updateAgent(id, { followup: null }); db.addEvent(id, 'notice', null, '중지되어, 받아 두었던 추가 지시는 전달하지 않았습니다.', null); }
       db.updateAgent(id, { status, current: null, pid: null, exit_code: code ?? -1, finished_at: Date.now() });
+      if (status === 'done') { try { onFinished?.(id); } catch { /* 검증 시작 실패는 작업 결과와 무관 */ } }
       const why = spawnError ? `실행 실패: ${spawnError.message}` : `종료 (code=${code}${signal ? `, ${signal}` : ''})`;
       db.addEvent(id, 'exit', null, why, status === 'failed' ? stderrTail : null);
       broadcast('agent');

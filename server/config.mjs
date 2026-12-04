@@ -25,6 +25,8 @@ export function loadConfig(overrides = {}) {
     codexBin: env.OFFICE_CODEX_BIN || 'codex',
     // 서버가 다시 켜질 때 끊긴 작업을 자동으로 이어서 실행할지 (OFFICE_AUTO_RESUME=0 이면 "연결 끊김"으로만 표시)
     autoResume: env.OFFICE_AUTO_RESUME !== '0',
+    // 개발 작업이 끝나면 설정된 검증 명령(verify)을 자동으로 실행할지
+    autoVerify: env.OFFICE_AUTO_VERIFY !== '0',
     maxAgents: Number(env.OFFICE_MAX_AGENTS ?? 3),
     // 작업(실행 1회)당 비용 상한. 기본은 없음(0) — 구독 계정이면 실제 청구가 없고, 사용량 한도는 계정이 관리한다
     maxBudgetUsd: Math.max(0, Number(env.OFFICE_MAX_BUDGET_USD ?? 0) || 0),
